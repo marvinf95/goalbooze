@@ -6,60 +6,41 @@ class ScaffoldWithBottomNav extends StatelessWidget {
 
   const ScaffoldWithBottomNav({super.key, required this.child});
 
+  static const _paths = ['/', '/rules', '/history'];
+
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      body: child,
-      bottomNavigationBar: _BottomNav(),
-    );
-  }
-}
+    final location = GoRouterState.of(context).uri.path;
+    final index = switch (location) {
+      _ when location.startsWith('/rules') => 1,
+      _ when location.startsWith('/history') => 2,
+      _ => 0,
+    };
 
-class _BottomNav extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    final location = GoRouterState.of(context).uri.toString();
-    final theme = Theme.of(context);
-
-    int currentIndex = 0;
-    if (location.startsWith('/rules')) {
-      currentIndex = 1;
-    } else if (location.startsWith('/history')) {
-      currentIndex = 2;
-    }
-
-    return Container(
-      decoration: BoxDecoration(
-        border: Border(
-          top: BorderSide(color: theme.colorScheme.outline, width: 1),
+    // Android's back button returns to the start tab before leaving the app.
+    return PopScope(
+      canPop: location == '/',
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) context.go('/');
+      },
+      child: Scaffold(
+        body: child,
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: index,
+          onDestinationSelected: (i) => context.go(_paths[i]),
+          destinations: const [
+            NavigationDestination(
+              icon: Icon(Icons.sports_soccer),
+              label: 'Spiel',
+            ),
+            NavigationDestination(
+              icon: Icon(Icons.menu_book_outlined),
+              selectedIcon: Icon(Icons.menu_book),
+              label: 'Regeln',
+            ),
+            NavigationDestination(icon: Icon(Icons.history), label: 'Verlauf'),
+          ],
         ),
-      ),
-      child: BottomNavigationBar(
-        currentIndex: currentIndex,
-        onTap: (index) {
-          switch (index) {
-            case 0:
-              context.go('/');
-            case 1:
-              context.go('/rules');
-            case 2:
-              context.go('/history');
-          }
-        },
-        items: const [
-          BottomNavigationBarItem(
-            icon: Icon(Icons.sports_soccer),
-            label: 'Spiel',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.menu_book),
-            label: 'Regeln',
-          ),
-          BottomNavigationBarItem(
-            icon: Icon(Icons.history),
-            label: 'Verlauf',
-          ),
-        ],
       ),
     );
   }

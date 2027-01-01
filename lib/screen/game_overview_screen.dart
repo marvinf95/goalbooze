@@ -1,12 +1,21 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:goalbooze/model/game.dart';
-import 'package:goalbooze/provider/game_provider.dart';
-import 'package:goalbooze/service/api_service.dart';
+import 'package:goalbooze/provider/games_history_provider.dart';
+import 'package:goalbooze/theme.dart';
+import 'package:goalbooze/util/format.dart';
 import 'package:goalbooze/util/share_text.dart';
+import 'package:goalbooze/widget/error_view.dart';
+import 'package:goalbooze/widget/name_avatar.dart';
+import 'package:share_plus/share_plus.dart';
+
+final bool _hasShareSheet = !kIsWeb &&
+    const {TargetPlatform.android, TargetPlatform.iOS}
+        .contains(defaultTargetPlatform);
 
 class GameOverviewScreen extends ConsumerWidget {
   final int gameId;
@@ -20,77 +29,67 @@ class GameOverviewScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final gameAsync = ref.watch(_gameProvider(gameId));
-    final theme = Theme.of(context);
+    final gameAsync = ref.watch(gameByIdProvider(gameId));
     final game = gameAsync.value;
+    // Reached via go() after a draw or a deep link, there is nothing to pop, so
+    // Android's back button would close the app.
+    final canPop = context.canPop();
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(readOnly ? 'Vergangenes Spiel' : 'GoalBooze'),
-        actions: [
-          if (game != null && game.assignments.isNotEmpty)
-            IconButton(
-              icon: const Icon(Icons.content_copy),
-              tooltip: 'Auslosung kopieren',
-              onPressed: () => _copyAssignments(context, game),
-            ),
-          if (!readOnly)
-            Padding(
-              padding: const EdgeInsets.only(right: 12),
-              child: OutlinedButton.icon(
-                onPressed: () {
-                  ref.read(gameProvider.notifier).reset();
-                  context.go('/');
-                },
-                icon: const Icon(Icons.stop, size: 18),
-                label: const Text('Beenden'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: theme.colorScheme.error,
-                  side: BorderSide(color: theme.colorScheme.error),
+    return PopScope(
+      canPop: canPop,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) context.go('/');
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(readOnly ? 'Vergangenes Spiel' : 'Auslosung'),
+          leading: canPop
+              ? null
+              : IconButton(
+                  tooltip: 'Zur Startseite',
+                  icon: const Icon(Icons.close),
+                  onPressed: () => context.go('/'),
                 ),
+          actions: [
+            if (game != null && game.assignments.isNotEmpty)
+              IconButton(
+                icon: Icon(_hasShareSheet ? Icons.share : Icons.content_copy),
+                tooltip:
+                    _hasShareSheet ? 'Auslosung teilen' : 'Auslosung kopieren',
+                onPressed: () => _share(context, game),
               ),
-            ),
-        ],
-      ),
-      body: gameAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.error_outline,
-                  size: 48, color: theme.colorScheme.error),
-              const SizedBox(height: 12),
-              Text('Fehler beim Laden', style: theme.textTheme.titleMedium),
-              const SizedBox(height: 4),
-              Text(e.toString(),
-                  style: theme.textTheme.bodySmall,
-                  textAlign: TextAlign.center),
-            ],
-          ),
+          ],
         ),
-        data: (game) => _GameView(game: game, readOnly: readOnly),
+        body: gameAsync.when(
+          loading: () => const Center(child: CircularProgressIndicator()),
+          error: (e, _) => ErrorView(
+            error: e,
+            onRetry: () => ref.invalidate(gameByIdProvider(gameId)),
+          ),
+          data: (game) => _GameView(game: game, showRules: !readOnly),
+        ),
       ),
     );
   }
 
-  Future<void> _copyAssignments(BuildContext context, Game game) async {
-    await Clipboard.setData(
-      ClipboardData(text: buildAssignmentShareText(game)),
-    );
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Auslosung in die Zwischenablage kopiert')),
-      );
+  Future<void> _share(BuildContext context, Game game) async {
+    final text = buildAssignmentShareText(game);
+    if (_hasShareSheet) {
+      await SharePlus.instance.share(ShareParams(text: text));
+      return;
     }
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(const SnackBar(content: Text('Auslosung kopiert')));
   }
 }
 
 class _GameView extends StatelessWidget {
   final Game game;
-  final bool readOnly;
+  final bool showRules;
 
-  const _GameView({required this.game, required this.readOnly});
+  const _GameView({required this.game, required this.showRules});
 
   @override
   Widget build(BuildContext context) {
@@ -99,69 +98,40 @@ class _GameView extends StatelessWidget {
     for (final a in game.assignments) {
       grouped.putIfAbsent(a.playerName, () => []).add(a);
     }
-    // Map each event to its home team so assignments can be coloured by side.
     final homeTeamByEvent = {for (final e in game.events) e.id: e.homeTeam};
 
-    if (grouped.isEmpty) {
-      return Center(
-        child: Text(
-          'Keine Zuweisungen vorhanden',
-          style: theme.textTheme.bodyLarge?.copyWith(
-            color: theme.colorScheme.onSurfaceVariant,
-          ),
-        ),
-      );
-    }
-
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+      // Edge-to-edge: keep the last card clear of the system navigation bar.
+      padding: EdgeInsets.fromLTRB(
+        16,
+        8,
+        16,
+        24 + MediaQuery.paddingOf(context).bottom,
+      ),
       children: [
-        // Meta info
-        Padding(
-          padding: const EdgeInsets.only(bottom: 16),
-          child: Row(
-            children: [
-              Icon(Icons.calendar_today,
-                  size: 14, color: theme.colorScheme.onSurfaceVariant),
-              const SizedBox(width: 6),
-              Text(
-                _formatDate(game.createdAt),
-                style: theme.textTheme.bodySmall,
-              ),
-              const SizedBox(width: 16),
-              Icon(Icons.group,
-                  size: 14, color: theme.colorScheme.onSurfaceVariant),
-              const SizedBox(width: 6),
-              Text(
-                '${game.players.length} Spieler',
-                style: theme.textTheme.bodySmall,
-              ),
-            ],
+        for (final event in game.events)
+          Text(
+            '${event.homeTeam} – ${event.awayTeam}',
+            style: theme.textTheme.titleMedium,
           ),
+        const SizedBox(height: 4),
+        Text(
+          'Ausgelost am ${formatDateTime(game.createdAt)}',
+          style: theme.textTheme.bodySmall,
         ),
-        // Player assignment cards
-        ...grouped.entries.toList().asMap().entries.map((entry) {
-          final idx = entry.key;
-          final playerName = entry.value.key;
-          final assignments = entry.value.value;
-          return _PlayerCard(
-            playerName: playerName,
-            assignments: assignments,
+        const SizedBox(height: 16),
+        for (final (index, entry) in grouped.entries.indexed)
+          _PlayerCard(
+            playerName: entry.key,
+            assignments: entry.value,
             homeTeamByEvent: homeTeamByEvent,
-            animationDelay: Duration(milliseconds: idx * 80),
-          );
-        }),
-        // Rules quick-reference
-        if (!readOnly) ...[
-          const SizedBox(height: 8),
-          _RulesQuickRef(),
-        ],
+          )
+              .animate(delay: (index * 80).ms)
+              .fadeIn(duration: 300.ms)
+              .slideY(begin: 0.1, end: 0, curve: Curves.easeOut),
+        if (showRules) const _RulesQuickRef(),
       ],
     );
-  }
-
-  String _formatDate(DateTime dt) {
-    return '${dt.day}.${dt.month}.${dt.year} · ${dt.hour}:${dt.minute.toString().padLeft(2, '0')} Uhr';
   }
 }
 
@@ -169,13 +139,11 @@ class _PlayerCard extends StatelessWidget {
   final String playerName;
   final List<Assignment> assignments;
   final Map<int, String> homeTeamByEvent;
-  final Duration animationDelay;
 
   const _PlayerCard({
     required this.playerName,
     required this.assignments,
     required this.homeTeamByEvent,
-    required this.animationDelay,
   });
 
   @override
@@ -184,53 +152,33 @@ class _PlayerCard extends StatelessWidget {
 
     return Card(
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 6),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Player header
             Row(
               children: [
-                Container(
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.primary.withValues(alpha: 0.2),
-                    shape: BoxShape.circle,
-                  ),
-                  alignment: Alignment.center,
-                  child: Text(
-                    playerName[0].toUpperCase(),
-                    style: TextStyle(
-                      color: theme.colorScheme.primary,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16,
-                    ),
-                  ),
-                ),
+                NameAvatar(playerName),
                 const SizedBox(width: 12),
-                Text(
-                  playerName,
-                  style: theme.textTheme.titleMedium
-                      ?.copyWith(fontWeight: FontWeight.bold),
+                Expanded(
+                  child: Text(
+                    playerName,
+                    style: theme.textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.bold),
+                  ),
                 ),
               ],
             ),
             const SizedBox(height: 12),
-            Divider(color: theme.colorScheme.outline, height: 1),
-            const SizedBox(height: 12),
-            // Athlete assignments
-            ...assignments.map((a) => _AssignmentRow(
-                  assignment: a,
-                  isHome: homeTeamByEvent[a.eventId] == a.teamName,
-                )),
+            for (final a in assignments)
+              _AssignmentRow(
+                assignment: a,
+                isHome: homeTeamByEvent[a.eventId] == a.teamName,
+              ),
           ],
         ),
       ),
-    )
-        .animate(delay: animationDelay)
-        .fadeIn(duration: 300.ms)
-        .slideY(begin: 0.1, end: 0, duration: 300.ms, curve: Curves.easeOut);
+    );
   }
 }
 
@@ -243,20 +191,15 @@ class _AssignmentRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final position = formatPosition(assignment.position);
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Row(
         children: [
-          Container(
-            width: 8,
-            height: 8,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: isHome
-                  ? const Color(0xFF4FC3F7)
-                  : const Color(0xFFFF6B35),
-            ),
+          CircleAvatar(
+            radius: 4,
+            backgroundColor: isHome ? AppColors.home : AppColors.away,
           ),
           const SizedBox(width: 10),
           Expanded(
@@ -265,11 +208,13 @@ class _AssignmentRow extends StatelessWidget {
               children: [
                 Text(
                   assignment.athleteName,
-                  style: theme.textTheme.bodyMedium
+                  style: theme.textTheme.bodyLarge
                       ?.copyWith(fontWeight: FontWeight.w600),
                 ),
                 Text(
-                  '${assignment.teamName}${assignment.position.isNotEmpty ? ' · ${assignment.position}' : ''}',
+                  position.isEmpty
+                      ? assignment.teamName
+                      : '${assignment.teamName} · $position',
                   style: theme.textTheme.bodySmall,
                 ),
               ],
@@ -282,67 +227,40 @@ class _AssignmentRow extends StatelessWidget {
 }
 
 class _RulesQuickRef extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: theme.colorScheme.outline),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'Trinkregeln',
-            style: theme.textTheme.bodySmall?.copyWith(
-              letterSpacing: 0.8,
-            ),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            spacing: 12,
-            runSpacing: 6,
-            children: const [
-              _RuleChip('⚽ Tor', '2 Schlücke'),
-              _RuleChip('🟥 Rote Karte', '5 Schlücke'),
-              _RuleChip('🔄 Auswechslung', 'Spieler wechselt'),
-              _RuleChip('🧤 TW-Gegentor', '1 Schluck'),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-}
+  const _RulesQuickRef();
 
-class _RuleChip extends StatelessWidget {
-  final String event;
-  final String rule;
-
-  const _RuleChip(this.event, this.rule);
+  static const _rules = [
+    ('⚽ Tor', '2 Schlücke'),
+    ('🟥 Rote Karte', '5 Schlücke'),
+    ('🧤 Gegentor für deinen Torwart', '1 Schluck'),
+    ('🔄 Auswechslung', 'Du bekommst den Neuen'),
+  ];
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return RichText(
-      text: TextSpan(
-        style: theme.textTheme.bodySmall,
-        children: [
-          TextSpan(
-            text: '$event: ',
-            style: const TextStyle(fontWeight: FontWeight.w600),
-          ),
-          TextSpan(text: rule),
-        ],
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Trinkregeln', style: theme.textTheme.titleSmall),
+            const SizedBox(height: 8),
+            for (final (event, rule) in _rules)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(
+                  children: [
+                    Expanded(child: Text(event)),
+                    const SizedBox(width: 12),
+                    Text(rule, style: theme.textTheme.bodySmall),
+                  ],
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
 }
-
-final _gameProvider = FutureProvider.family<Game, int>((ref, id) async {
-  final api = ref.read(apiServiceProvider);
-  return api.getGame(id);
-});

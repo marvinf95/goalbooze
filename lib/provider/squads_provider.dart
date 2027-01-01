@@ -1,11 +1,12 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:goalbooze/model/event.dart';
+import 'package:goalbooze/model/lineup.dart';
 import 'package:goalbooze/model/team.dart';
 import 'package:goalbooze/service/api_service.dart';
 
 final teamsByLeagueProvider =
     FutureProvider.family<List<Team>, int>((ref, leagueId) async {
-  final api = ref.read(apiServiceProvider);
+  final api = ref.watch(apiServiceProvider);
   return api.getTeams(leagueId);
 });
 
@@ -40,13 +41,13 @@ extension LineupArgsX on SportEvent {
       );
 }
 
-/// Fetches the live starting lineup for an event via Claude AI + WebSearch.
-/// Returns null on error so the caller can fall back to squad selection.
-/// Result: `{'home': List<Athlete>, 'away': List<Athlete>, 'is_squad_pick': bool}`
+/// Fetches the official starting lineup for an event (the backend looks it up
+/// via AI web search). Null means there is none yet, so the caller can fall back
+/// to squad selection. Not kept alive, so reopening the screen looks again.
 final eventLineupProvider =
-    FutureProvider.family<Map<String, dynamic>?, LineupArgs>((ref, args) async {
+    FutureProvider.autoDispose.family<Lineup?, LineupArgs>((ref, args) async {
   try {
-    return await ref.read(apiServiceProvider).getEventLineup(
+    final lineup = await ref.watch(apiServiceProvider).getEventLineup(
           args.eventId,
           homeTeamId: args.homeTeamId,
           awayTeamId: args.awayTeamId,
@@ -54,6 +55,7 @@ final eventLineupProvider =
           awayTeam: args.awayTeam,
           date: args.date,
         );
+    return lineup.isSquadPick ? null : lineup;
   } catch (_) {
     return null;
   }

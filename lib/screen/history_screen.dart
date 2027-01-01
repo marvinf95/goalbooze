@@ -3,6 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:goalbooze/model/game.dart';
 import 'package:goalbooze/provider/games_history_provider.dart';
+import 'package:goalbooze/util/error_message.dart';
+import 'package:goalbooze/util/format.dart';
+import 'package:goalbooze/widget/error_view.dart';
 
 class HistoryScreen extends ConsumerStatefulWidget {
   const HistoryScreen({super.key});
@@ -15,87 +18,20 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
   @override
   void initState() {
     super.initState();
-    Future.microtask(
-      () => ref.read(gamesHistoryProvider.notifier).loadGames(),
-    );
+    // Others share the same server, so look for their games on every visit.
+    Future.microtask(() {
+      if (mounted) ref.invalidate(gamesHistoryProvider);
+    });
   }
 
-  @override
-  Widget build(BuildContext context) {
-    final gamesAsync = ref.watch(gamesHistoryProvider);
-    final theme = Theme.of(context);
-
-    return Scaffold(
-      appBar: AppBar(title: const Text('Spielverlauf')),
-      body: gamesAsync.when(
-        loading: () => const Center(child: CircularProgressIndicator()),
-        error: (e, _) => Center(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.error_outline,
-                  size: 48, color: theme.colorScheme.error),
-              const SizedBox(height: 12),
-              Text('Fehler beim Laden', style: theme.textTheme.bodyMedium),
-            ],
-          ),
-        ),
-        data: (games) {
-          if (games.isEmpty) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.sports_soccer,
-                      size: 64,
-                      color: theme.colorScheme.onSurfaceVariant
-                          .withValues(alpha: 0.4)),
-                  const SizedBox(height: 16),
-                  Text(
-                    'Noch keine Spiele',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Text(
-                    'Starte dein erstes GoalBooze-Spiel!',
-                    style: theme.textTheme.bodySmall,
-                  ),
-                ],
-              ),
-            );
-          }
-          return ListView.builder(
-            padding: const EdgeInsets.all(16),
-            itemCount: games.length,
-            itemBuilder: (context, index) {
-              final game = games[index];
-              return _GameHistoryCard(
-                game: game,
-                onTap: () => context.push('/history/${game.id}'),
-                onDelete: () async {
-                  final confirm = await _confirmDelete(context);
-                  if (confirm == true) {
-                    ref
-                        .read(gamesHistoryProvider.notifier)
-                        .deleteGame(game.id);
-                  }
-                },
-              );
-            },
-          );
-        },
-      ),
-    );
-  }
-
-  Future<bool?> _confirmDelete(BuildContext context) {
-    return showDialog<bool>(
+  Future<void> _delete(Game game) async {
+    final confirmed = await showDialog<bool>(
       context: context,
-      builder: (_) => AlertDialog(
+      builder: (context) => AlertDialog(
         title: const Text('Spiel löschen?'),
-        content: const Text('Dieser Eintrag wird dauerhaft entfernt.'),
+        content: const Text(
+          'Das Spiel verschwindet für alle, die diesen Server nutzen.',
+        ),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(context, false),
@@ -111,85 +47,93 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
         ],
       ),
     );
+    if (confirmed != true || !mounted) return;
+    try {
+      await ref.read(gamesHistoryProvider.notifier).deleteGame(game.id);
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(describeError(e))));
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+
+    return Scaffold(
+      appBar: AppBar(title: const Text('Verlauf')),
+      body: ref.watch(gamesHistoryProvider).when(
+            skipLoadingOnRefresh: true,
+            loading: () => const Center(child: CircularProgressIndicator()),
+            error: (e, _) => ErrorView(
+              error: e,
+              onRetry: () => ref.invalidate(gamesHistoryProvider),
+            ),
+            data: (games) => RefreshIndicator(
+              onRefresh: () => ref.refresh(gamesHistoryProvider.future),
+              child: ListView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                padding: const EdgeInsets.all(16),
+                children: [
+                  if (games.isEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 120),
+                      child: Text(
+                        'Noch keine Spiele.\nDein erstes Spiel erscheint hier.',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                        textAlign: TextAlign.center,
+                      ),
+                    ),
+                  for (final game in games)
+                    _GameHistoryCard(
+                      key: ValueKey(game.id),
+                      game: game,
+                      onDelete: () => _delete(game),
+                    ),
+                ],
+              ),
+            ),
+          ),
+    );
   }
 }
 
 class _GameHistoryCard extends StatelessWidget {
   final Game game;
-  final VoidCallback onTap;
   final VoidCallback onDelete;
 
   const _GameHistoryCard({
+    super.key,
     required this.game,
-    required this.onTap,
     required this.onDelete,
   });
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final created = game.createdAt;
-    final players = game.players;
-    final events = game.events;
+    final matches = game.events.take(2).map((e) => e.displayName).join('\n');
+    final more = game.events.length - 2;
 
     return Card(
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(16),
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Row(
-            children: [
-              Container(
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  color: theme.colorScheme.primary.withValues(alpha: 0.15),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(Icons.sports_soccer,
-                    color: theme.colorScheme.primary, size: 22),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      _formatDate(created),
-                      style: theme.textTheme.bodyMedium
-                          ?.copyWith(fontWeight: FontWeight.w600),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      '${players.length} Spieler · ${events.length} Spiele',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                  ],
-                ),
-              ),
-              IconButton(
-                icon: Icon(Icons.delete_outline,
-                    color: theme.colorScheme.onSurfaceVariant),
-                onPressed: onDelete,
-                iconSize: 20,
-              ),
-              Icon(Icons.chevron_right,
-                  color: theme.colorScheme.onSurfaceVariant),
-            ],
+      child: ListTile(
+        contentPadding: const EdgeInsets.fromLTRB(16, 8, 4, 8),
+        title: Text(more > 0 ? '$matches\n+ $more weitere' : matches),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Text(
+            '${formatRelativeDay(game.createdAt)}, ${formatTime(game.createdAt)}'
+            ' · ${game.players.length} Spieler',
           ),
         ),
+        trailing: IconButton(
+          tooltip: 'Spiel löschen',
+          icon: const Icon(Icons.delete_outline),
+          onPressed: onDelete,
+        ),
+        onTap: () => context.push('/history/${game.id}'),
       ),
     );
-  }
-
-  String _formatDate(DateTime dt) {
-    final now = DateTime.now();
-    final diff = now.difference(dt);
-    final time =
-        '${dt.hour}:${dt.minute.toString().padLeft(2, '0')} Uhr';
-    if (diff.inDays == 0) return 'Heute, $time';
-    if (diff.inDays == 1) return 'Gestern, $time';
-    return '${dt.day}.${dt.month}.${dt.year}, $time';
   }
 }

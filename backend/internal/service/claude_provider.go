@@ -12,7 +12,17 @@ import (
 	"github.com/marvinf95/goalbooze/internal/model"
 )
 
-const defaultAnthropicAPIURL = "https://api.anthropic.com/v1/messages"
+const (
+	defaultAnthropicAPIURL = "https://api.anthropic.com/v1/messages"
+	defaultClaudeModel     = "claude-haiku-5-5"
+
+	// claudeMaxTokens leaves room for thinking, which counts towards the limit
+	// and is on by default on current models.
+	claudeMaxTokens = 8000
+	// claudeMaxSearches caps the billed web searches per lineup.
+	claudeMaxSearches = 3
+	claudeMaxResumes  = 4
+)
 
 // ClaudeLineupProvider fetches lineups via the Anthropic Messages API using the
 // server-side web_search tool, then a second (non-search) call to coerce the
@@ -27,7 +37,7 @@ type ClaudeLineupProvider struct {
 
 func NewClaudeLineupProvider(apiKey, model string) *ClaudeLineupProvider {
 	if model == "" {
-		model = "claude-haiku-4-5-20251001"
+		model = defaultClaudeModel
 	}
 	return &ClaudeLineupProvider{
 		apiKey:     apiKey,
@@ -40,13 +50,8 @@ func NewClaudeLineupProvider(apiKey, model string) *ClaudeLineupProvider {
 func (p *ClaudeLineupProvider) Name() string { return "claude" }
 
 type claudeContentBlock struct {
-	Type      string          `json:"type"`
-	Text      string          `json:"text,omitempty"`
-	ID        string          `json:"id,omitempty"`
-	Name      string          `json:"name,omitempty"`
-	Input     json.RawMessage `json:"input,omitempty"`
-	ToolUseID string          `json:"tool_use_id,omitempty"`
-	Content   json.RawMessage `json:"content,omitempty"`
+	Type string `json:"type"`
+	Text string `json:"text,omitempty"`
 }
 
 type claudeMsg struct {
@@ -62,17 +67,16 @@ type claudeRequest struct {
 }
 
 type claudeTool struct {
-	Type string `json:"type"`
-	Name string `json:"name"`
+	Type    string `json:"type"`
+	Name    string `json:"name"`
+	MaxUses int    `json:"max_uses,omitempty"`
 }
 
 type claudeResponse struct {
-	Content    []claudeContentBlock `json:"content"`
-	StopReason string               `json:"stop_reason"`
-	Error      *struct {
-		Type    string `json:"type"`
-		Message string `json:"message"`
-	} `json:"error,omitempty"`
+	// Content stays raw so a paused turn can be sent back byte-for-byte; search
+	// results and thinking blocks carry fields the API verifies.
+	Content    json.RawMessage `json:"content"`
+	StopReason string          `json:"stop_reason"`
 }
 
 func (p *ClaudeLineupProvider) FetchLineup(event model.Event) ([]model.Athlete, []model.Athlete, error) {
@@ -105,52 +109,10 @@ func (p *ClaudeLineupProvider) FetchLineup(event model.Event) ([]model.Athlete, 
 // formatLineupAsJSON converts a prose lineup description to structured JSON via a
 // simple (non-search) Claude call. Reliable because it's just reformatting known data.
 func (p *ClaudeLineupProvider) formatLineupAsJSON(lineupText, homeTeam, awayTeam string) (string, error) {
-	reqData := claudeRequest{
-		Model:     p.model,
-		MaxTokens: 1024,
-		Messages:  []claudeMsg{{Role: "user", Content: lineupFormatPrompt(lineupText, homeTeam, awayTeam)}},
-	}
-	body, err := json.Marshal(reqData)
+	text, err := p.run(lineupFormatPrompt(lineupText, homeTeam, awayTeam), nil)
 	if err != nil {
 		return "", err
 	}
-
-	req, err := http.NewRequest("POST", p.apiURL, bytes.NewReader(body))
-	if err != nil {
-		return "", err
-	}
-	req.Header.Set("x-api-key", p.apiKey)
-	req.Header.Set("anthropic-version", "2023-06-01")
-	req.Header.Set("content-type", "application/json")
-
-	resp, err := p.httpClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("http request failed: %w", err)
-	}
-	respBody, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if err != nil {
-		return "", err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("claude API error %d: %s", resp.StatusCode, string(respBody))
-	}
-
-	var claudeResp claudeResponse
-	if err := json.Unmarshal(respBody, &claudeResp); err != nil {
-		return "", fmt.Errorf("failed to decode response: %w", err)
-	}
-	if claudeResp.Error != nil {
-		return "", fmt.Errorf("claude error: %s", claudeResp.Error.Message)
-	}
-
-	var text string
-	for _, block := range claudeResp.Content {
-		if block.Type == "text" {
-			text += block.Text
-		}
-	}
-
 	jsonStr := extractJSON(text)
 	if jsonStr == "" {
 		return "", fmt.Errorf("no JSON in formatting response")
@@ -159,91 +121,84 @@ func (p *ClaudeLineupProvider) formatLineupAsJSON(lineupText, homeTeam, awayTeam
 }
 
 func (p *ClaudeLineupProvider) callClaude(prompt string) (string, error) {
+	return p.run(prompt, []claudeTool{{
+		Type:    "web_search_20250305",
+		Name:    "web_search",
+		MaxUses: claudeMaxSearches,
+	}})
+}
+
+// run sends one prompt and returns the text of the answer. Web search runs on
+// Anthropic's side; a long search can pause the turn, which is resumed by
+// sending the partial answer back unchanged.
+func (p *ClaudeLineupProvider) run(prompt string, tools []claudeTool) (string, error) {
 	messages := []claudeMsg{{Role: "user", Content: prompt}}
+	var text string
 
-	for attempt := 0; attempt < 5; attempt++ {
-		reqData := claudeRequest{
+	for attempt := 0; attempt <= claudeMaxResumes; attempt++ {
+		resp, err := p.send(claudeRequest{
 			Model:     p.model,
-			MaxTokens: 1024,
-			Tools:     []claudeTool{{Type: "web_search_20250305", Name: "web_search"}},
+			MaxTokens: claudeMaxTokens,
+			Tools:     tools,
 			Messages:  messages,
-		}
-
-		body, err := json.Marshal(reqData)
+		})
 		if err != nil {
 			return "", err
 		}
 
-		req, err := http.NewRequest("POST", p.apiURL, bytes.NewReader(body))
-		if err != nil {
-			return "", err
+		var blocks []claudeContentBlock
+		if err := json.Unmarshal(resp.Content, &blocks); err != nil {
+			return "", fmt.Errorf("failed to decode content: %w", err)
 		}
-		req.Header.Set("x-api-key", p.apiKey)
-		req.Header.Set("anthropic-version", "2023-06-01")
-		req.Header.Set("anthropic-beta", "web-search-2025-03-05")
-		req.Header.Set("content-type", "application/json")
-
-		resp, err := p.httpClient.Do(req)
-		if err != nil {
-			return "", fmt.Errorf("http request failed: %w", err)
-		}
-		respBody, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if err != nil {
-			return "", fmt.Errorf("failed to read response: %w", err)
-		}
-
-		if resp.StatusCode != http.StatusOK {
-			return "", fmt.Errorf("claude API error %d: %s", resp.StatusCode, string(respBody))
-		}
-
-		var claudeResp claudeResponse
-		if err := json.Unmarshal(respBody, &claudeResp); err != nil {
-			return "", fmt.Errorf("failed to decode response: %w", err)
-		}
-		if claudeResp.Error != nil {
-			return "", fmt.Errorf("claude error: %s", claudeResp.Error.Message)
-		}
-
-		var textContent string
-		var toolUseBlocks []claudeContentBlock
-		for _, block := range claudeResp.Content {
-			switch block.Type {
-			case "text":
-				textContent += block.Text
-			case "tool_use":
-				toolUseBlocks = append(toolUseBlocks, block)
+		for _, block := range blocks {
+			if block.Type == "text" {
+				text += block.Text
 			}
 		}
 
-		if claudeResp.StopReason == "end_turn" || len(toolUseBlocks) == 0 {
-			return textContent, nil
+		switch resp.StopReason {
+		case "end_turn":
+			return text, nil
+		case "pause_turn":
+			messages = append(messages, claudeMsg{Role: "assistant", Content: resp.Content})
+		default:
+			return "", fmt.Errorf("claude stopped early: %s", resp.StopReason)
 		}
-
-		// Handle tool_use: add assistant message and send tool results
-		messages = append(messages, claudeMsg{Role: "assistant", Content: claudeResp.Content})
-
-		toolResults := make([]claudeContentBlock, 0, len(toolUseBlocks))
-		for _, tu := range toolUseBlocks {
-			// Find matching web_search_tool_result in response (Anthropic server-side)
-			var resultContent json.RawMessage
-			for _, block := range claudeResp.Content {
-				if block.Type == "web_search_tool_result" {
-					resultContent = block.Content
-					break
-				}
-			}
-			if resultContent == nil {
-				resultContent = json.RawMessage(`"Search completed"`)
-			}
-			toolResults = append(toolResults, claudeContentBlock{
-				Type:      "tool_result",
-				ToolUseID: tu.ID,
-				Content:   resultContent,
-			})
-		}
-		messages = append(messages, claudeMsg{Role: "user", Content: toolResults})
 	}
 
-	return "", fmt.Errorf("max iterations reached without response")
+	return "", fmt.Errorf("claude turn still paused after %d resumes", claudeMaxResumes)
+}
+
+func (p *ClaudeLineupProvider) send(reqData claudeRequest) (*claudeResponse, error) {
+	body, err := json.Marshal(reqData)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodPost, p.apiURL, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("x-api-key", p.apiKey)
+	req.Header.Set("anthropic-version", "2023-06-01")
+	req.Header.Set("content-type", "application/json")
+
+	resp, err := p.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("http request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("claude API error %d: %s", resp.StatusCode, string(respBody))
+	}
+
+	var out claudeResponse
+	if err := json.Unmarshal(respBody, &out); err != nil {
+		return nil, fmt.Errorf("failed to decode response: %w", err)
+	}
+	return &out, nil
 }

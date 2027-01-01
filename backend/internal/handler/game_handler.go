@@ -6,7 +6,9 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/marvinf95/goalbooze/internal/model"
@@ -47,9 +49,12 @@ type createGameRequest struct {
 const (
 	maxPlayersPerGame = 10
 	maxEventsPerGame  = 10
+	maxNameLength     = 60
+	maxRequestBytes   = 1 << 20
 )
 
 func (h *GameHandler) CreateGame(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBytes)
 	var req createGameRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		jsonError(w, "invalid request body", http.StatusBadRequest)
@@ -74,7 +79,13 @@ func (h *GameHandler) CreateGame(w http.ResponseWriter, r *http.Request) {
 	}
 
 	seen := make(map[string]bool)
-	for _, p := range req.Players {
+	for i := range req.Players {
+		req.Players[i].Name = strings.TrimSpace(req.Players[i].Name)
+		p := req.Players[i]
+		if utf8.RuneCountInString(p.Name) > maxNameLength {
+			jsonError(w, fmt.Sprintf("player name must not exceed %d characters", maxNameLength), http.StatusBadRequest)
+			return
+		}
 		if p.Name == "" {
 			jsonError(w, "player name must not be empty", http.StatusBadRequest)
 			return
@@ -123,19 +134,18 @@ func (h *GameHandler) CreateGame(w http.ResponseWriter, r *http.Request) {
 			}
 			home = evReq.HomeLineup
 			away = evReq.AwayLineup
-		} else if len(evReq.HomeLineup) >= service.PlayersPerTeam && len(evReq.AwayLineup) >= service.PlayersPerTeam {
+		} else if len(evReq.HomeLineup) > 0 && len(evReq.AwayLineup) > 0 {
+			// Respect the user's selection even when it is not a full eleven.
 			home = evReq.HomeLineup
 			away = evReq.AwayLineup
 		} else {
-			var isSquadPick bool
 			var err error
-			home, away, isSquadPick, err = h.aiLineup.GetLineup(event, evReq.HomeTeamID, evReq.AwayTeamID)
+			home, away, _, err = h.aiLineup.GetLineup(event, evReq.HomeTeamID, evReq.AwayTeamID)
 			if err != nil {
 				log.Printf("lineup fetch failed for event %d: %v", evReq.ID, err)
 				jsonError(w, "lineup not available — try again or select players manually", http.StatusBadGateway)
 				return
 			}
-			_ = isSquadPick
 		}
 
 		for i := range home {

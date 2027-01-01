@@ -1,10 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:goalbooze/model/event.dart';
 import 'package:goalbooze/model/player.dart';
 import 'package:goalbooze/provider/game_provider.dart';
 import 'package:goalbooze/provider/leagues_provider.dart';
+import 'package:goalbooze/theme.dart';
+import 'package:goalbooze/widget/bottom_action.dart';
+import 'package:goalbooze/widget/error_view.dart';
 import 'package:goalbooze/widget/match_tile.dart';
+import 'package:goalbooze/widget/name_avatar.dart';
+import 'package:goalbooze/widget/name_input.dart';
 
 class SetupScreen extends ConsumerStatefulWidget {
   const SetupScreen({super.key});
@@ -15,8 +21,7 @@ class SetupScreen extends ConsumerStatefulWidget {
 
 class _SetupScreenState extends ConsumerState<SetupScreen>
     with SingleTickerProviderStateMixin {
-  late TabController _tabController;
-  final _nameController = TextEditingController();
+  late final TabController _tabController;
   int _selectedLeagueId = 1;
 
   // Manual mode: self-entered match + athletes (no football-data).
@@ -29,397 +34,251 @@ class _SetupScreenState extends ConsumerState<SetupScreen>
   @override
   void initState() {
     super.initState();
-    _tabController = TabController(length: 2, vsync: this);
-    // Re-evaluate the proceed button as team names are typed.
-    _homeTeamController.addListener(_onChanged);
-    _awayTeamController.addListener(_onChanged);
-    // Reset any previous game state
+    _tabController = TabController(length: 2, vsync: this)
+      ..addListener(_rebuild);
+    _homeTeamController.addListener(_rebuild);
+    _awayTeamController.addListener(_rebuild);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      ref.read(gameProvider.notifier).reset();
+      if (mounted) ref.read(gameProvider.notifier).prepareNewGame();
     });
   }
 
   @override
   void dispose() {
     _tabController.dispose();
-    _nameController.dispose();
     _homeTeamController.dispose();
     _awayTeamController.dispose();
     super.dispose();
   }
 
-  void _onChanged() => setState(() {});
+  void _rebuild() => setState(() {});
 
-  void _addPlayer() {
-    final name = _nameController.text.trim();
-    if (name.isEmpty) return;
-    ref.read(gameProvider.notifier).addPlayer(name);
-    _nameController.clear();
-  }
-
-  bool get _canProceed {
-    final state = ref.read(gameProvider);
-    if (state.players.isEmpty) return false;
-    if (_manualMode) {
-      return _homeTeamController.text.trim().isNotEmpty &&
-          _awayTeamController.text.trim().isNotEmpty &&
-          _homeAthletes.isNotEmpty &&
-          _awayAthletes.isNotEmpty;
+  /// What is still missing before the game can go on, or null when ready.
+  String? _missing(GameState state) {
+    if (state.players.isEmpty) return 'Füge mindestens einen Spieler hinzu';
+    if (!_manualMode) {
+      return state.selectedEvents.isEmpty ? 'Wähle mindestens ein Spiel' : null;
     }
-    return state.selectedEvents.isNotEmpty;
+    if (_homeTeamController.text.trim().isEmpty ||
+        _awayTeamController.text.trim().isEmpty) {
+      return 'Gib beiden Mannschaften einen Namen';
+    }
+    if (_homeAthletes.isEmpty || _awayAthletes.isEmpty) {
+      return 'Trage für beide Mannschaften Spieler ein';
+    }
+    return null;
   }
 
   Future<void> _startManualGame() async {
-    final notifier = ref.read(gameProvider.notifier);
-    notifier.setManualMatch(
-      homeTeam: _homeTeamController.text,
-      awayTeam: _awayTeamController.text,
-      homeAthletes: _homeAthletes,
-      awayAthletes: _awayAthletes,
-    );
-    await notifier.createGame(manual: true);
+    final notifier = ref.read(gameProvider.notifier)
+      ..setManualMatch(
+        homeTeam: _homeTeamController.text,
+        awayTeam: _awayTeamController.text,
+        homeAthletes: _homeAthletes,
+        awayAthletes: _awayAthletes,
+      );
+    final game = await notifier.createGame(manual: true);
     if (!mounted) return;
-    final state = ref.read(gameProvider);
-    if (state.currentGame != null) {
-      context.go('/game/${state.currentGame!.id}');
+    if (game != null) {
+      context.go('/game/${game.id}');
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(state.error ?? 'Spiel konnte nicht erstellt werden')),
+        SnackBar(content: Text(ref.read(gameProvider).error!)),
       );
     }
   }
 
+  void _setManualMode(bool manual) {
+    // A manual match replaces the selection, so neither may leak into the other.
+    ref.read(gameProvider.notifier).prepareNewGame();
+    setState(() => _manualMode = manual);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final gameState = ref.watch(gameProvider);
+    final state = ref.watch(gameProvider);
+    final onPlayersTab = _tabController.index == 0;
+    final missing = _missing(state);
+
+    final Widget action;
+    if (onPlayersTab) {
+      action = BottomAction(
+        label: _manualMode ? 'Weiter zum Match' : 'Weiter zu den Spielen',
+        icon: Icons.arrow_forward,
+        hint: state.players.isEmpty ? missing : null,
+        onPressed: state.players.isEmpty
+            ? null
+            : () {
+                FocusScope.of(context).unfocus();
+                _tabController.animateTo(1);
+              },
+      );
+    } else {
+      action = BottomAction(
+        label: _manualMode ? 'Spiel starten' : 'Weiter zur Aufstellung',
+        icon: _manualMode ? Icons.sports_soccer : Icons.arrow_forward,
+        hint: missing,
+        isLoading: state.isLoading,
+        onPressed: missing != null
+            ? null
+            : _manualMode
+                ? _startManualGame
+                : () => context.push('/new-game/lineup'),
+      );
+    }
 
     return Scaffold(
       appBar: AppBar(
         title: const Text('Neues Spiel'),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () => context.pop(),
-        ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: FilledButton(
-              onPressed: !_canProceed || gameState.isLoading
-                  ? null
-                  : (_manualMode
-                      ? _startManualGame
-                      : () => context.push('/new-game/lineup')),
-              style: FilledButton.styleFrom(
-                minimumSize: const Size(90, 36),
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-              ),
-              child: gameState.isLoading
-                  ? const SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : Text(_manualMode ? 'Spiel starten' : 'Weiter'),
-            ),
-          ),
-        ],
         bottom: TabBar(
           controller: _tabController,
-          labelColor: theme.colorScheme.primary,
-          unselectedLabelColor: theme.colorScheme.onSurfaceVariant,
-          indicatorColor: theme.colorScheme.primary,
-          indicatorSize: TabBarIndicatorSize.tab,
           tabs: [
+            Tab(text: 'Spieler (${state.players.length})'),
             Tab(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(Icons.group, size: 18),
-                  const SizedBox(width: 6),
-                  Text('Spieler (${gameState.players.length})'),
-                ],
-              ),
-            ),
-            Tab(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(_manualMode ? Icons.edit : Icons.sports_soccer, size: 18),
-                  const SizedBox(width: 6),
-                  Text(_manualMode
-                      ? 'Match'
-                      : 'Spiele (${gameState.selectedEvents.length})'),
-                ],
-              ),
+              text: _manualMode
+                  ? 'Match'
+                  : 'Spiele (${state.selectedEvents.length})',
             ),
           ],
         ),
       ),
-      body: Column(
+      body: TabBarView(
+        controller: _tabController,
         children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-            child: SegmentedButton<bool>(
-              segments: const [
-                ButtonSegment(
-                  value: false,
-                  label: Text('Aus Spielplan'),
-                  icon: Icon(Icons.calendar_month, size: 18),
+          _PlayersTab(players: state.players),
+          Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                child: SegmentedButton<bool>(
+                  segments: const [
+                    ButtonSegment(
+                      value: false,
+                      label: Text('Spielplan'),
+                      icon: Icon(Icons.calendar_month, size: 18),
+                    ),
+                    ButtonSegment(
+                      value: true,
+                      label: Text('Eigenes Match'),
+                      icon: Icon(Icons.edit, size: 18),
+                    ),
+                  ],
+                  selected: {_manualMode},
+                  onSelectionChanged: (s) => _setManualMode(s.first),
                 ),
-                ButtonSegment(
-                  value: true,
-                  label: Text('Manuell'),
-                  icon: Icon(Icons.edit, size: 18),
-                ),
-              ],
-              selected: {_manualMode},
-              onSelectionChanged: (s) => setState(() => _manualMode = s.first),
-            ),
-          ),
-          Expanded(
-            child: TabBarView(
-              controller: _tabController,
-              children: [
-                _PlayersTab(
-                  controller: _nameController,
-                  onAdd: _addPlayer,
-                  players: gameState.players,
-                  onRemove: (name) =>
-                      ref.read(gameProvider.notifier).removePlayer(name),
-                ),
-                _manualMode
-                    ? _ManualMatchTab(
+              ),
+              Expanded(
+                child: _manualMode
+                    ? _ManualMatchForm(
                         homeTeamController: _homeTeamController,
                         awayTeamController: _awayTeamController,
                         homeAthletes: _homeAthletes,
                         awayAthletes: _awayAthletes,
-                        onAddHome: (n) => setState(() => _homeAthletes.add(n)),
-                        onRemoveHome: (i) =>
-                            setState(() => _homeAthletes.removeAt(i)),
-                        onAddAway: (n) => setState(() => _awayAthletes.add(n)),
-                        onRemoveAway: (i) =>
-                            setState(() => _awayAthletes.removeAt(i)),
+                        onChanged: _rebuild,
                       )
-                    : _EventsTab(
+                    : _EventsList(
                         selectedLeagueId: _selectedLeagueId,
                         onLeagueChanged: (id) =>
                             setState(() => _selectedLeagueId = id),
                       ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _PlayersTab extends StatelessWidget {
-  final TextEditingController controller;
-  final VoidCallback onAdd;
-  final List<Player> players;
-  final void Function(String) onRemove;
-
-  const _PlayersTab({
-    required this.controller,
-    required this.onAdd,
-    required this.players,
-    required this.onRemove,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Padding(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: controller,
-                  decoration: const InputDecoration(
-                    hintText: 'Name eingeben...',
-                    prefixIcon: Icon(Icons.person_add_outlined),
-                  ),
-                  onSubmitted: (_) => onAdd(),
-                  textCapitalization: TextCapitalization.words,
-                ),
-              ),
-              const SizedBox(width: 10),
-              FilledButton(
-                onPressed: onAdd,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(48, 54),
-                  padding: EdgeInsets.zero,
-                ),
-                child: const Icon(Icons.add),
               ),
             ],
           ),
-          const SizedBox(height: 8),
-          Text(
-            'Maximal 10 Spieler',
-            style: theme.textTheme.bodySmall,
-          ),
-          const SizedBox(height: 16),
-          Expanded(
-            child: players.isEmpty
-                ? Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.group_outlined,
-                            size: 48,
-                            color: theme.colorScheme.onSurfaceVariant),
-                        const SizedBox(height: 12),
-                        Text(
-                          'Noch keine Spieler',
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: theme.colorScheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  )
-                : ListView.separated(
-                    itemCount: players.length,
-                    separatorBuilder: (_, _) => const SizedBox(height: 8),
-                    itemBuilder: (_, i) {
-                      final player = players[i];
-                      return Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 14, vertical: 10),
-                        decoration: BoxDecoration(
-                          color: theme.colorScheme.surface,
-                          borderRadius: BorderRadius.circular(12),
-                          border:
-                              Border.all(color: theme.colorScheme.outline),
-                        ),
-                        child: Row(
-                          children: [
-                            CircleAvatar(
-                              radius: 16,
-                              backgroundColor: theme.colorScheme.primary
-                                  .withValues(alpha: 0.2),
-                              child: Text(
-                                player.name[0].toUpperCase(),
-                                style: TextStyle(
-                                  color: theme.colorScheme.primary,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Text(
-                                player.name,
-                                style: theme.textTheme.bodyMedium,
-                              ),
-                            ),
-                            IconButton(
-                              icon: const Icon(Icons.close, size: 18),
-                              color: theme.colorScheme.onSurfaceVariant,
-                              onPressed: () => onRemove(player.name),
-                              padding: EdgeInsets.zero,
-                              constraints: const BoxConstraints(),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-          ),
         ],
+      ),
+      bottomNavigationBar: Padding(
+        // Keeps the action above the on-screen keyboard.
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        child: action,
       ),
     );
   }
 }
 
-class _ManualMatchTab extends StatefulWidget {
-  final TextEditingController homeTeamController;
-  final TextEditingController awayTeamController;
-  final List<String> homeAthletes;
-  final List<String> awayAthletes;
-  final void Function(String) onAddHome;
-  final void Function(int) onRemoveHome;
-  final void Function(String) onAddAway;
-  final void Function(int) onRemoveAway;
+class _PlayersTab extends ConsumerWidget {
+  final List<Player> players;
 
-  const _ManualMatchTab({
-    required this.homeTeamController,
-    required this.awayTeamController,
-    required this.homeAthletes,
-    required this.awayAthletes,
-    required this.onAddHome,
-    required this.onRemoveHome,
-    required this.onAddAway,
-    required this.onRemoveAway,
-  });
+  const _PlayersTab({required this.players});
 
   @override
-  State<_ManualMatchTab> createState() => _ManualMatchTabState();
-}
-
-class _ManualMatchTabState extends State<_ManualMatchTab> {
-  final _homeAddController = TextEditingController();
-  final _awayAddController = TextEditingController();
-
-  @override
-  void dispose() {
-    _homeAddController.dispose();
-    _awayAddController.dispose();
-    super.dispose();
-  }
-
-  void _addHome() {
-    final name = _homeAddController.text.trim();
-    if (name.isEmpty) return;
-    widget.onAddHome(name);
-    _homeAddController.clear();
-  }
-
-  void _addAway() {
-    final name = _awayAddController.text.trim();
-    if (name.isEmpty) return;
-    widget.onAddAway(name);
-    _awayAddController.clear();
-  }
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
+    final notifier = ref.read(gameProvider.notifier);
 
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        NameInput(hint: 'Wer spielt mit?', onAdd: notifier.addPlayer),
+        const SizedBox(height: 16),
+        if (players.isEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 48),
+            child: Text(
+              'Noch niemand dabei.\n'
+              'Bis zu ${GameNotifier.maxPlayers} Leute können mitspielen.',
+              style: theme.textTheme.bodyMedium
+                  ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              textAlign: TextAlign.center,
+            ),
+          ),
+        for (final player in players)
+          Card(
+            key: ValueKey(player.name),
+            margin: const EdgeInsets.only(bottom: 8),
+            child: ListTile(
+              leading: NameAvatar(player.name),
+              title: Text(player.name),
+              trailing: IconButton(
+                tooltip: '${player.name} entfernen',
+                icon: const Icon(Icons.close, size: 20),
+                onPressed: () => notifier.removePlayer(player.name),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _ManualMatchForm extends StatelessWidget {
+  final TextEditingController homeTeamController;
+  final TextEditingController awayTeamController;
+  final List<String> homeAthletes;
+  final List<String> awayAthletes;
+  final VoidCallback onChanged;
+
+  const _ManualMatchForm({
+    required this.homeTeamController,
+    required this.awayTeamController,
+    required this.homeAthletes,
+    required this.awayAthletes,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
         Text(
-          'Trage beide Mannschaften und ihre Spieler ein. Jeder Gast bekommt '
-          'beim Start zufällig je einen Heim- und einen Gast-Spieler.',
-          style: theme.textTheme.bodySmall,
+          'Jeder aus eurer Runde bekommt zufällig einen Spieler aus jeder '
+          'Mannschaft.',
+          style: Theme.of(context).textTheme.bodySmall,
         ),
         const SizedBox(height: 16),
         _TeamCard(
-          accent: const Color(0xFF4C8DFF),
-          label: 'Heimmannschaft',
-          teamController: widget.homeTeamController,
-          addController: _homeAddController,
-          athletes: widget.homeAthletes,
-          onAdd: _addHome,
-          onRemove: widget.onRemoveHome,
+          accent: AppColors.home,
+          label: 'Heim',
+          teamController: homeTeamController,
+          athletes: homeAthletes,
+          onChanged: onChanged,
         ),
-        const SizedBox(height: 16),
         _TeamCard(
-          accent: const Color(0xFFFF6B35),
-          label: 'Gastmannschaft',
-          teamController: widget.awayTeamController,
-          addController: _awayAddController,
-          athletes: widget.awayAthletes,
-          onAdd: _addAway,
-          onRemove: widget.onRemoveAway,
+          accent: AppColors.away,
+          label: 'Gast',
+          teamController: awayTeamController,
+          athletes: awayAthletes,
+          onChanged: onChanged,
         ),
       ],
     );
@@ -430,247 +289,174 @@ class _TeamCard extends StatelessWidget {
   final Color accent;
   final String label;
   final TextEditingController teamController;
-  final TextEditingController addController;
   final List<String> athletes;
-  final VoidCallback onAdd;
-  final void Function(int) onRemove;
+  final VoidCallback onChanged;
 
   const _TeamCard({
     required this.accent,
     required this.label,
     required this.teamController,
-    required this.addController,
     required this.athletes,
-    required this.onAdd,
-    required this.onRemove,
+    required this.onChanged,
   });
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: theme.colorScheme.outline),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(width: 10, height: 10,
-                  decoration: BoxDecoration(color: accent, shape: BoxShape.circle)),
-              const SizedBox(width: 8),
-              Text(label,
-                  style: theme.textTheme.labelSmall?.copyWith(color: accent)),
-            ],
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: teamController,
-            decoration: const InputDecoration(hintText: 'Mannschaftsname'),
-            textCapitalization: TextCapitalization.words,
-          ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: addController,
-                  decoration: const InputDecoration(
-                    hintText: 'Spielername...',
-                    prefixIcon: Icon(Icons.person_add_outlined),
-                  ),
-                  onSubmitted: (_) => onAdd(),
-                  textCapitalization: TextCapitalization.words,
-                ),
-              ),
-              const SizedBox(width: 10),
-              FilledButton(
-                onPressed: onAdd,
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size(48, 54),
-                  padding: EdgeInsets.zero,
-                ),
-                child: const Icon(Icons.add),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          if (athletes.isEmpty)
-            Text('Noch keine Spieler', style: theme.textTheme.bodySmall)
-          else
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                for (var i = 0; i < athletes.length; i++)
-                  Chip(
-                    label: Text(athletes[i]),
-                    onDeleted: () => onRemove(i),
-                    deleteIcon: const Icon(Icons.close, size: 16),
-                  ),
-              ],
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: TextStyle(color: accent, fontWeight: FontWeight.w600),
             ),
-        ],
+            const SizedBox(height: 8),
+            TextField(
+              controller: teamController,
+              decoration: const InputDecoration(hintText: 'Mannschaft'),
+              textCapitalization: TextCapitalization.words,
+            ),
+            const SizedBox(height: 12),
+            NameChipsEditor(
+              names: athletes,
+              onAdd: (name) {
+                athletes.add(name);
+                onChanged();
+              },
+              onRemove: (index) {
+                athletes.removeAt(index);
+                onChanged();
+              },
+            ),
+          ],
+        ),
       ),
     );
   }
 }
 
-class _EventsTab extends ConsumerStatefulWidget {
+class _EventsList extends ConsumerStatefulWidget {
   final int selectedLeagueId;
-  final void Function(int) onLeagueChanged;
+  final ValueChanged<int> onLeagueChanged;
 
-  const _EventsTab({
+  const _EventsList({
     required this.selectedLeagueId,
     required this.onLeagueChanged,
   });
 
   @override
-  ConsumerState<_EventsTab> createState() => _EventsTabState();
+  ConsumerState<_EventsList> createState() => _EventsListState();
 }
 
-class _EventsTabState extends ConsumerState<_EventsTab> {
+class _EventsListState extends ConsumerState<_EventsList> {
   // When false, only games of the current day are shown.
   bool _showAll = false;
+
+  List<SportEvent> _upcoming(List<SportEvent> events) {
+    final cutoff = DateTime.now().subtract(const Duration(hours: 3));
+    return events
+        .where((e) => e.date.isAfter(cutoff))
+        .where((e) => !const {'finished', 'postponed', 'cancelled'}
+            .contains(e.status))
+        .toList()
+      ..sort((a, b) => a.date.compareTo(b.date));
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final leaguesAsync = ref.watch(leaguesProvider);
-    final eventsAsync =
-        ref.watch(eventsByLeagueProvider(widget.selectedLeagueId));
-    final gameState = ref.watch(gameProvider);
+    final leagues = ref.watch(leaguesProvider).value ?? const [];
+    final eventsProvider = eventsByLeagueProvider(widget.selectedLeagueId);
+    final selectedIds = ref.watch(gameProvider).selectedEventIds.toSet();
 
     return Column(
       children: [
-        // League selector
-        leaguesAsync.when(
-          loading: () => const LinearProgressIndicator(),
-          error: (_, _) => const SizedBox.shrink(),
-          data: (leagues) => SingleChildScrollView(
+        SizedBox(
+          height: 56,
+          child: ListView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-            child: Row(
-              children: leagues.map((league) {
-                final isSelected = league.id == widget.selectedLeagueId;
-                return Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            children: [
+              for (final league in leagues)
+                Padding(
                   padding: const EdgeInsets.only(right: 8),
-                  child: FilterChip(
+                  child: ChoiceChip(
                     label: Text(league.name),
-                    selected: isSelected,
+                    selected: league.id == widget.selectedLeagueId,
                     onSelected: (_) => widget.onLeagueChanged(league.id),
                   ),
-                );
-              }).toList(),
-            ),
+                ),
+            ],
           ),
         ),
         Expanded(
-          child: eventsAsync.when(
-            loading: () => const Center(child: CircularProgressIndicator()),
-            error: (e, _) => Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.cloud_off,
-                      size: 48,
-                      color: theme.colorScheme.onSurfaceVariant),
-                  const SizedBox(height: 12),
-                  Text('Spiele nicht verfügbar',
-                      style: theme.textTheme.bodyMedium),
-                  const SizedBox(height: 4),
-                  Text(e.toString(),
-                      style: theme.textTheme.bodySmall,
-                      textAlign: TextAlign.center),
-                ],
-              ),
-            ),
-            data: (events) {
-              final upcoming = events
-                  .where((e) =>
-                      e.status == 'scheduled' ||
-                      e.date.isAfter(DateTime.now().subtract(
-                          const Duration(hours: 3))))
-                  .toList()
-                ..sort((a, b) => a.date.compareTo(b.date));
+          child: ref.watch(eventsProvider).when(
+                loading: () => const Center(child: CircularProgressIndicator()),
+                error: (e, _) => ErrorView(
+                  error: e,
+                  onRetry: () {
+                    ref.invalidate(leaguesProvider);
+                    ref.invalidate(eventsProvider);
+                  },
+                ),
+                data: (events) {
+                  final upcoming = _upcoming(events);
+                  final now = DateTime.now();
+                  final visible = _showAll
+                      ? upcoming
+                      : upcoming.where((e) => e.isOnSameLocalDay(now)).toList();
 
-              final now = DateTime.now();
-              final visible = _showAll
-                  ? upcoming
-                  : upcoming.where((e) => e.isOnSameLocalDay(now)).toList();
-
-              if (visible.isEmpty) {
-                return Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        _showAll
-                            ? 'Keine bevorstehenden Spiele'
-                            : 'Heute keine Spiele',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: theme.colorScheme.onSurfaceVariant,
-                        ),
-                      ),
-                      if (!_showAll && upcoming.isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        TextButton.icon(
-                          onPressed: () => setState(() => _showAll = true),
-                          icon: const Icon(Icons.calendar_month, size: 18),
-                          label: const Text('Alle Spiele anzeigen'),
-                        ),
-                      ],
-                    ],
-                  ),
-                );
-              }
-
-              return Column(
-                children: [
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: Padding(
-                      padding:
-                          const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-                      child: TextButton.icon(
-                        onPressed: () => setState(() => _showAll = !_showAll),
-                        icon: Icon(
-                          _showAll ? Icons.today : Icons.calendar_month,
-                          size: 18,
-                        ),
-                        label: Text(
-                          _showAll ? 'Nur heutige Spiele' : 'Alle Spiele anzeigen',
-                        ),
-                      ),
-                    ),
-                  ),
-                  Expanded(
+                  return RefreshIndicator(
+                    onRefresh: () => ref.refresh(eventsProvider.future),
                     child: ListView.builder(
+                      physics: const AlwaysScrollableScrollPhysics(),
                       padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
-                      itemCount: visible.length,
+                      itemCount: visible.length + 1,
                       itemBuilder: (_, i) {
-                        final event = visible[i];
-                        final isSelected = gameState.selectedEvents
-                            .any((e) => e.id == event.id);
-                        return MatchTile(
-                          event: event,
-                          isSelected: isSelected,
-                          onTap: () => ref
-                              .read(gameProvider.notifier)
-                              .toggleEvent(event),
+                        if (i < visible.length) {
+                          final event = visible[i];
+                          return MatchTile(
+                            key: ValueKey(event.id),
+                            event: event,
+                            isSelected: selectedIds.contains(event.id),
+                            onTap: () => ref
+                                .read(gameProvider.notifier)
+                                .toggleEvent(event),
+                          );
+                        }
+                        return Column(
+                          children: [
+                            if (visible.isEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 48),
+                                child: Text(
+                                  upcoming.isEmpty
+                                      ? 'In dieser Liga stehen keine Spiele an.'
+                                      : 'Heute spielt hier niemand.',
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ),
+                            if (upcoming.isNotEmpty)
+                              TextButton(
+                                onPressed: () =>
+                                    setState(() => _showAll = !_showAll),
+                                child: Text(
+                                  _showAll
+                                      ? 'Nur heutige Spiele'
+                                      : 'Kommende Spiele anzeigen',
+                                ),
+                              ),
+                          ],
                         );
                       },
                     ),
-                  ),
-                ],
-              );
-            },
-          ),
+                  );
+                },
+              ),
         ),
       ],
     );

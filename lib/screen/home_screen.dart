@@ -1,162 +1,110 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:goalbooze/model/game.dart';
 import 'package:goalbooze/provider/games_history_provider.dart';
+import 'package:goalbooze/util/format.dart';
+import 'package:goalbooze/widget/error_view.dart';
 
-class HomeScreen extends ConsumerStatefulWidget {
+class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
 
   @override
-  ConsumerState<HomeScreen> createState() => _HomeScreenState();
-}
-
-class _HomeScreenState extends ConsumerState<HomeScreen> {
-  @override
-  void initState() {
-    super.initState();
-    Future.microtask(
-      () => ref.read(gamesHistoryProvider.notifier).loadGames(),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    final gamesAsync = ref.watch(gamesHistoryProvider);
+    final games = ref.watch(gamesHistoryProvider);
+    final lastGame = games.value?.firstOrNull;
 
     return Scaffold(
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+      appBar: AppBar(
+        actions: [
+          if (!kIsWeb)
+            IconButton(
+              tooltip: 'Server einstellen',
+              icon: const Icon(Icons.settings_outlined),
+              onPressed: () => context.push('/connection'),
+            ),
+          IconButton(
+            tooltip: 'Impressum',
+            icon: const Icon(Icons.info_outline),
+            onPressed: () => context.push('/legal'),
+          ),
+        ],
+      ),
+      body: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 480),
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(24, 16, 24, 24),
             children: [
-              const SizedBox(height: 48),
-              // Logo & Title
-              Column(
-                children: [
-                  Container(
-                    width: 80,
-                    height: 80,
-                    decoration: BoxDecoration(
-                      color: theme.colorScheme.primary.withValues(alpha: 0.15),
-                      shape: BoxShape.circle,
-                      border: Border.all(
-                        color: theme.colorScheme.primary.withValues(alpha: 0.4),
-                        width: 2,
-                      ),
-                    ),
-                    child: Icon(
-                      Icons.sports_soccer,
-                      size: 40,
-                      color: theme.colorScheme.primary,
-                    ),
+              Center(
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(28),
+                  child: Image.asset(
+                    'assets/icon/goalbooze_logo.png',
+                    width: 120,
+                    height: 120,
+                    cacheWidth: 360,
+                    excludeFromSemantics: true,
                   ),
-                  const SizedBox(height: 16),
-                  Text(
-                    'GoalBooze',
-                    style: theme.textTheme.displaySmall?.copyWith(
-                      color: theme.colorScheme.primary,
-                      letterSpacing: -0.5,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    'Das Party-Trinkspiel für Sport-Freunde',
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onSurfaceVariant,
-                    ),
-                    textAlign: TextAlign.center,
-                  ),
-                ],
-              ),
-              const SizedBox(height: 48),
-              // CTA
-              FilledButton.icon(
-                onPressed: () => context.push('/new-game'),
-                icon: const Icon(Icons.rocket_launch, size: 20),
-                label: const Text('Neues Spiel starten'),
-                style: FilledButton.styleFrom(
-                  minimumSize: const Size.fromHeight(54),
                 ),
               ),
-              const SizedBox(height: 32),
-              // Last game
-              gamesAsync.when(
-                loading: () => const SizedBox.shrink(),
-                error: (_, _) => const SizedBox.shrink(),
-                data: (games) {
-                  if (games.isEmpty) return const SizedBox.shrink();
-                  final last = games.first;
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Letztes Spiel',
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          letterSpacing: 0.8,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      GestureDetector(
-                        onTap: () => context.push('/history/${last.id}'),
-                        child: Container(
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: theme.colorScheme.surface,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: theme.colorScheme.outline,
-                            ),
-                          ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                Icons.sports_soccer,
-                                color: theme.colorScheme.primary,
-                                size: 20,
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      '${last.players.length} Spieler · ${last.events.length} Spiele',
-                                      style: theme.textTheme.bodyMedium
-                                          ?.copyWith(fontWeight: FontWeight.w500),
-                                    ),
-                                    Text(
-                                      _formatDate(last.createdAt),
-                                      style: theme.textTheme.bodySmall,
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Icon(
-                                Icons.chevron_right,
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  );
-                },
+              const SizedBox(height: 20),
+              Text(
+                'GoalBooze',
+                style: theme.textTheme.displaySmall
+                    ?.copyWith(color: theme.colorScheme.primary),
+                textAlign: TextAlign.center,
               ),
+              const SizedBox(height: 6),
+              Text(
+                'Das Party-Trinkspiel für Sport-Freunde',
+                style: theme.textTheme.bodyMedium
+                    ?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 40),
+              if (games.hasError && !games.isLoading)
+                ErrorView(
+                  error: games.error!,
+                  onRetry: () => ref.invalidate(gamesHistoryProvider),
+                )
+              else
+                FilledButton.icon(
+                  onPressed: () => context.push('/new-game'),
+                  icon: const Icon(Icons.sports_soccer, size: 20),
+                  label: const Text('Neues Spiel'),
+                ),
+              if (lastGame != null) ...[
+                const SizedBox(height: 32),
+                _LastGameCard(game: lastGame),
+              ],
             ],
           ),
         ),
       ),
     );
   }
+}
 
-  String _formatDate(DateTime dt) {
-    final now = DateTime.now();
-    final diff = now.difference(dt);
-    if (diff.inDays == 0) return 'Heute';
-    if (diff.inDays == 1) return 'Gestern';
-    return 'vor ${diff.inDays} Tagen';
+class _LastGameCard extends StatelessWidget {
+  final Game game;
+
+  const _LastGameCard({required this.game});
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: ListTile(
+        title: const Text('Letztes Spiel'),
+        subtitle: Text(
+          '${formatRelativeDay(game.createdAt)} · '
+          '${formatGameSummary(game.players.length, game.events.length)}',
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => context.push('/history/${game.id}'),
+      ),
+    );
   }
 }

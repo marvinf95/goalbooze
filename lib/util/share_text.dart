@@ -1,4 +1,5 @@
 import 'package:goalbooze/model/game.dart';
+import 'package:goalbooze/util/format.dart';
 
 /// Builds a compact, WhatsApp-friendly plain-text representation of a game's
 /// drawn assignments, so it can be copied to the clipboard and shared with
@@ -18,7 +19,7 @@ String buildAssignmentShareText(Game game) {
   final buffer = StringBuffer('🍻 GoalBooze – Auslosung');
 
   for (final event in game.events) {
-    buffer.write('\n${event.displayName} · ${_formatDate(event.date)}');
+    buffer.write('\n${event.displayName} · ${formatDateTime(event.date)}');
   }
 
   // Group assignments by player, preserving their original order.
@@ -35,10 +36,4 @@ String buildAssignmentShareText(Game game) {
   }
 
   return buffer.toString().trim();
-}
-
-String _formatDate(DateTime dt) {
-  final d = dt.toLocal();
-  final mm = d.minute.toString().padLeft(2, '0');
-  return '${d.day}.${d.month}.${d.year}, ${d.hour}:$mm Uhr';
 }
