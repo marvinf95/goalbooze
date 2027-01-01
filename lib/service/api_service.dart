@@ -5,7 +5,9 @@ import 'package:goalbooze/model/league.dart';
 import 'package:goalbooze/model/event.dart';
 import 'package:goalbooze/model/athlete.dart';
 import 'package:goalbooze/model/player.dart';
+import 'package:goalbooze/model/lineup.dart';
 import 'package:goalbooze/model/team.dart';
+import 'package:goalbooze/provider/connection_provider.dart';
 
 /// Returns the football-data season to query for a league. A club season that
 /// starts in autumn is labelled by its starting year, so before July the season
@@ -19,13 +21,16 @@ class ApiService {
   final Dio _dio;
 
   /// [dio] can be injected in tests; production uses a configured client.
-  ApiService({required String baseUrl, Dio? dio})
+  ApiService({required String baseUrl, String? authorization, Dio? dio})
       : _dio = dio ??
             Dio(BaseOptions(
               baseUrl: baseUrl,
               connectTimeout: const Duration(seconds: 10),
               receiveTimeout: const Duration(seconds: 60),
-              headers: {'Content-Type': 'application/json'},
+              headers: {
+                'Content-Type': 'application/json',
+                'Authorization': ?authorization,
+              },
             ));
 
   Future<List<League>> getLeagues() async {
@@ -52,14 +57,7 @@ class ApiService {
         .toList();
   }
 
-  Future<List<Athlete>> getSquad(int teamId) async {
-    final response = await _dio.get('/api/v1/teams/$teamId/squad');
-    return (response.data as List)
-        .map((e) => Athlete.fromJson(e as Map<String, dynamic>))
-        .toList();
-  }
-
-  Future<Map<String, dynamic>> getEventLineup(
+  Future<Lineup> getEventLineup(
     int eventId, {
     required int homeTeamId,
     required int awayTeamId,
@@ -76,16 +74,7 @@ class ApiService {
     };
     final response =
         await _dio.get('/api/v1/events/$eventId/lineup', queryParameters: params);
-    final data = response.data as Map<String, dynamic>;
-    return {
-      'home': (data['home'] as List)
-          .map((e) => Athlete.fromJson(e as Map<String, dynamic>))
-          .toList(),
-      'away': (data['away'] as List)
-          .map((e) => Athlete.fromJson(e as Map<String, dynamic>))
-          .toList(),
-      'is_squad_pick': data['is_squad_pick'] as bool? ?? true,
-    };
+    return Lineup.fromJson(response.data as Map<String, dynamic>);
   }
 
   Future<Game> createGame({
@@ -145,9 +134,9 @@ class ApiService {
 }
 
 final apiServiceProvider = Provider<ApiService>((ref) {
-  const baseUrl = String.fromEnvironment(
-    'API_BASE_URL',
-    defaultValue: 'http://localhost:8080',
+  final connection = ref.watch(connectionProvider);
+  return ApiService(
+    baseUrl: connection.baseUrl,
+    authorization: connection.authorization,
   );
-  return ApiService(baseUrl: baseUrl);
 });

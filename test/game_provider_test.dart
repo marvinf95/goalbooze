@@ -85,6 +85,29 @@ void main() {
     expect(state.selectedEventIds.length, 10);
   });
 
+  test('addPlayer explains why a name is rejected', () {
+    final container = ProviderContainer();
+    final notifier = container.read(gameProvider.notifier);
+
+    expect(notifier.addPlayer('Alice'), isNull);
+    expect(notifier.addPlayer(' alice '), contains('schon dabei'));
+    expect(notifier.addPlayer('  '), isNotNull);
+    expect(container.read(gameProvider).players, hasLength(1));
+  });
+
+  test('prepareNewGame keeps the players and drops the matches', () {
+    final container = ProviderContainer();
+    final notifier = container.read(gameProvider.notifier);
+
+    notifier.addPlayer('Alice');
+    notifier.toggleEvent(_event(100));
+    notifier.prepareNewGame();
+
+    final state = container.read(gameProvider);
+    expect(state.players.single.name, 'Alice');
+    expect(state.selectedEvents, isEmpty);
+  });
+
   test('reset should clear all state', () {
     final container = ProviderContainer();
     final notifier = container.read(gameProvider.notifier);

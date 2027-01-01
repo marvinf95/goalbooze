@@ -12,7 +12,12 @@ import (
 	"github.com/marvinf95/goalbooze/internal/model"
 )
 
-const defaultGeminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
+const (
+	defaultGeminiBaseURL = "https://generativelanguage.googleapis.com/v1beta"
+	// defaultGeminiModel is the remaining Flash model whose free tier includes
+	// Google Search grounding; gemini-2.5-flash was shut down on 2026-12-01.
+	defaultGeminiModel = "gemini-2.5-flash-lite"
+)
 
 // GeminiLineupProvider fetches lineups via the Google Gemini API using the
 // built-in google_search grounding tool, then a second (non-search) call to
@@ -28,7 +33,7 @@ type GeminiLineupProvider struct {
 
 func NewGeminiLineupProvider(apiKey, model string) *GeminiLineupProvider {
 	if model == "" {
-		model = "gemini-2.5-flash"
+		model = defaultGeminiModel
 	}
 	return &GeminiLineupProvider{
 		apiKey:     apiKey,
@@ -116,11 +121,13 @@ func (p *GeminiLineupProvider) generate(prompt string, useSearch bool) (string, 
 		return "", err
 	}
 
-	url := fmt.Sprintf("%s/models/%s:generateContent?key=%s", p.baseURL, p.model, p.apiKey)
+	url := fmt.Sprintf("%s/models/%s:generateContent", p.baseURL, p.model)
 	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}
+	// Header instead of ?key=: request errors include the URL and end up in logs.
+	req.Header.Set("x-goog-api-key", p.apiKey)
 	req.Header.Set("content-type", "application/json")
 
 	resp, err := p.httpClient.Do(req)

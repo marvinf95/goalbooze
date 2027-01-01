@@ -2,32 +2,25 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:goalbooze/model/game.dart';
 import 'package:goalbooze/service/api_service.dart';
 
-class GamesHistoryNotifier extends Notifier<AsyncValue<List<Game>>> {
-  ApiService get _api => ref.read(apiServiceProvider);
-
+class GamesHistoryNotifier extends AsyncNotifier<List<Game>> {
   @override
-  AsyncValue<List<Game>> build() => const AsyncValue.data([]);
+  Future<List<Game>> build() => ref.watch(apiServiceProvider).getGames();
 
-  Future<void> loadGames() async {
-    state = const AsyncValue.loading();
-    try {
-      final games = await _api.getGames();
-      state = AsyncValue.data(games);
-    } catch (e) {
-      state = AsyncValue.error(e, StackTrace.current);
-    }
-  }
-
+  /// Throws when the server refuses, leaving the list as it was.
   Future<void> deleteGame(int id) async {
-    try {
-      await _api.deleteGame(id);
-      await loadGames();
-    } catch (e) {
-      state = AsyncValue.error(e, StackTrace.current);
-    }
+    await ref.read(apiServiceProvider).deleteGame(id);
+    state = AsyncData([
+      for (final game in state.value ?? const <Game>[])
+        if (game.id != id) game,
+    ]);
   }
 }
 
 final gamesHistoryProvider =
-    NotifierProvider<GamesHistoryNotifier, AsyncValue<List<Game>>>(
-        GamesHistoryNotifier.new);
+    AsyncNotifierProvider<GamesHistoryNotifier, List<Game>>(
+  GamesHistoryNotifier.new,
+);
+
+final gameByIdProvider = FutureProvider.autoDispose.family<Game, int>(
+  (ref, id) => ref.watch(apiServiceProvider).getGame(id),
+);

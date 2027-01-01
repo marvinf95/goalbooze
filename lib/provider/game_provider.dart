@@ -3,7 +3,9 @@ import 'package:goalbooze/model/athlete.dart';
 import 'package:goalbooze/model/event.dart';
 import 'package:goalbooze/model/game.dart';
 import 'package:goalbooze/model/player.dart';
+import 'package:goalbooze/provider/games_history_provider.dart';
 import 'package:goalbooze/service/api_service.dart';
+import 'package:goalbooze/util/error_message.dart';
 
 class GameState {
   final List<Player> players;
@@ -54,12 +56,21 @@ class GameNotifier extends Notifier<GameState> {
   @override
   GameState build() => const GameState();
 
-  void addPlayer(String name) {
-    if (state.players.length >= 10) return;
+  static const maxPlayers = 10;
+
+  /// Adds a player and returns null, or returns why that was not possible.
+  String? addPlayer(String name) {
     final trimmed = name.trim();
-    if (trimmed.isEmpty) return;
-    if (state.players.any((p) => p.name == trimmed)) return;
+    if (trimmed.isEmpty) return 'Gib einen Namen ein';
+    if (state.players.length >= maxPlayers) {
+      return 'Mehr als $maxPlayers Spieler gehen nicht';
+    }
+    final key = trimmed.toLowerCase();
+    if (state.players.any((p) => p.name.toLowerCase() == key)) {
+      return '$trimmed ist schon dabei';
+    }
     state = state.copyWith(players: [...state.players, Player(name: trimmed)]);
+    return null;
   }
 
   void removePlayer(String name) {
@@ -78,6 +89,14 @@ class GameNotifier extends Notifier<GameState> {
       current.add(event);
     }
     state = state.copyWith(selectedEvents: current);
+  }
+
+  /// Drops the lineup of an event so the backend picks one.
+  void clearLineup(int eventId) {
+    state = state.copyWith(
+      homeLineups: {...state.homeLineups}..remove(eventId),
+      awayLineups: {...state.awayLineups}..remove(eventId),
+    );
   }
 
   void setLineup(int eventId, List<Athlete> home, List<Athlete> away) {
@@ -129,7 +148,8 @@ class GameNotifier extends Notifier<GameState> {
     );
   }
 
-  Future<void> createGame({bool manual = false}) async {
+  /// Returns the created game, or null with [GameState.error] set.
+  Future<Game?> createGame({bool manual = false}) async {
     state = state.copyWith(isLoading: true, clearError: true);
     try {
       final game = await _api.createGame(
@@ -140,13 +160,21 @@ class GameNotifier extends Notifier<GameState> {
         manual: manual,
       );
       state = state.copyWith(currentGame: game, isLoading: false);
+      ref.invalidate(gamesHistoryProvider);
+      return game;
     } catch (e) {
-      state = state.copyWith(isLoading: false, error: e.toString());
+      state = state.copyWith(isLoading: false, error: describeError(e));
+      return null;
     }
   }
 
   void reset() {
     state = const GameState();
+  }
+
+  /// Clears matches and lineups but keeps the group for the next round.
+  void prepareNewGame() {
+    state = GameState(players: state.players);
   }
 }
 

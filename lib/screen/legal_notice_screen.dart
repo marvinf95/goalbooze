@@ -43,9 +43,13 @@ class LegalNoticeScreen extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           const Text(
-            'Die Spieldaten werden über die API-Football-Schnittstelle '
-            '(api-football.com) bezogen. Es werden keine personenbezogenen '
-            'Daten gespeichert oder an Dritte weitergegeben.',
+            'Spielpläne und Kader kommen von football-data.org und '
+            'OpenLigaDB. Aufstellungen sucht eine KI (Google Gemini oder '
+            'Anthropic Claude) anhand von Mannschaften und Datum.\n\n'
+            'Die Namen eurer Runde und die Auslosungen werden auf dem '
+            'GoalBooze-Server gespeichert. Alle, die Zugang zu diesem Server '
+            'haben, können sie sehen und löschen. An die KI-Dienste gehen '
+            'keine Namen aus eurer Runde.',
           ),
           const SizedBox(height: 24),
           Text(

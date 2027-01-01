@@ -171,3 +171,20 @@ func TestMockProvider_LoadsFixtureFile(t *testing.T) {
 		t.Errorf("unexpected first home player: %q", home[0].Name)
 	}
 }
+
+func TestGetLineup_WindowSkipsProvidersForDistantKickoff(t *testing.T) {
+	cache, squads := newTestRepos(t)
+	svc := NewAILineupService([]LineupProvider{fakeProvider{name: "p", home: eleven("H"), away: eleven("A")}}, cache, squads)
+	svc.Window = time.Hour
+
+	event := testEvent()
+	event.Date = time.Now().Add(48 * time.Hour)
+	if _, _, _, err := svc.GetLineup(event, 1, 2); err == nil {
+		t.Error("expected no lineup two days before kickoff")
+	}
+
+	event.Date = time.Now().Add(30 * time.Minute)
+	if _, _, squadPick, err := svc.GetLineup(event, 1, 2); err != nil || squadPick {
+		t.Errorf("expected provider lineup inside the window, squadPick=%v err=%v", squadPick, err)
+	}
+}

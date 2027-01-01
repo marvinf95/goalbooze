@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:goalbooze/theme.dart';
 
 class RulesScreen extends StatelessWidget {
   const RulesScreen({super.key});
@@ -8,31 +9,31 @@ class RulesScreen extends StatelessWidget {
       icon: Icons.sports_soccer,
       title: 'Tor!',
       desc: 'Erzielt einer deiner Athleten ein Tor → 2 Schlücke trinken.',
-      color: Color(0xFF00D4AA),
+      color: AppColors.primary,
     ),
     (
       icon: Icons.block,
       title: 'Rote Karte!',
       desc: 'Fliegt einer deiner Athleten vom Platz → 5 Schlücke trinken.',
-      color: Color(0xFFCF6679),
+      color: AppColors.error,
     ),
     (
       icon: Icons.swap_horiz,
       title: 'Auswechslung',
       desc: 'Wird dein Athlet ausgewechselt, übernimmst du den eingewechselten Spieler.',
-      color: Color(0xFF4FC3F7),
+      color: AppColors.home,
     ),
     (
       icon: Icons.shield,
       title: 'Torwart-Gegentor',
       desc: 'Ist dein Athlet ein Torwart und kassiert ein Gegentor → 1 Schluck trinken.',
-      color: Color(0xFFFFD700),
+      color: AppColors.gold,
     ),
     (
       icon: Icons.shuffle,
       title: 'Zuweisung',
       desc: 'Jeder Spieler bekommt pro Spiel einen Athleten aus Heim- und Gastmannschaft.',
-      color: Color(0xFFFF6B35),
+      color: AppColors.away,
     ),
   ];
 
@@ -141,7 +142,7 @@ class _RuleCard extends StatelessWidget {
                         child: Text(
                           '$number',
                           style: const TextStyle(
-                            color: Color(0xFF0D0D1A),
+                            color: AppColors.background,
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
                           ),

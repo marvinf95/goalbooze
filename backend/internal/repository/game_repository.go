@@ -133,7 +133,7 @@ func (r *GameRepository) getPlayers(gameID int) ([]model.Player, error) {
 	}
 	defer rows.Close()
 
-	var players []model.Player
+	players := []model.Player{}
 	for rows.Next() {
 		var p model.Player
 		if err := rows.Scan(&p.Name); err != nil {
@@ -141,7 +141,7 @@ func (r *GameRepository) getPlayers(gameID int) ([]model.Player, error) {
 		}
 		players = append(players, p)
 	}
-	return players, nil
+	return players, rows.Err()
 }
 
 func (r *GameRepository) getEvents(gameID int) ([]model.Event, error) {
@@ -151,7 +151,7 @@ func (r *GameRepository) getEvents(gameID int) ([]model.Event, error) {
 	}
 	defer rows.Close()
 
-	var events []model.Event
+	events := []model.Event{}
 	for rows.Next() {
 		var e model.Event
 		var date string
@@ -161,7 +161,7 @@ func (r *GameRepository) getEvents(gameID int) ([]model.Event, error) {
 		e.Date, _ = time.Parse(time.RFC3339, date)
 		events = append(events, e)
 	}
-	return events, nil
+	return events, rows.Err()
 }
 
 func (r *GameRepository) getAssignments(gameID int) ([]model.Assignment, error) {
@@ -171,7 +171,7 @@ func (r *GameRepository) getAssignments(gameID int) ([]model.Assignment, error) 
 	}
 	defer rows.Close()
 
-	var assignments []model.Assignment
+	assignments := []model.Assignment{}
 	for rows.Next() {
 		var a model.Assignment
 		if err := rows.Scan(&a.PlayerName, &a.AthleteName, &a.TeamName, &a.EventID, &a.Position); err != nil {
@@ -179,5 +179,5 @@ func (r *GameRepository) getAssignments(gameID int) ([]model.Assignment, error) 
 		}
 		assignments = append(assignments, a)
 	}
-	return assignments, nil
+	return assignments, rows.Err()
 }

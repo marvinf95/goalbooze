@@ -1,15 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:goalbooze/router/app_router.dart';
+
+import 'fake_api.dart';
 
 /// Navigation had no coverage at all, so a go_router major could only be
 /// validated by hand. These exercise the real route table: the ShellRoute
 /// chrome, navigation between shell children, and path parameter parsing.
-Widget _app(GoRouter router) => ProviderScope(
-      child: MaterialApp.router(routerConfig: router),
-    );
+Widget _app(GoRouter router) => testApp(FakeApi(), router: router);
 
 void main() {
   group('AppRouter', () {
@@ -36,7 +35,7 @@ void main() {
       expect(find.text('Zuweisung'), findsOneWidget);
       expect(find.text('Tor!'), findsOneWidget);
       // Shell chrome must survive the navigation.
-      expect(find.byType(BottomNavigationBar), findsOneWidget);
+      expect(find.byType(NavigationBar), findsOneWidget);
     });
 
     testWidgets('go("/legal") renders the legal notice screen',
