@@ -27,7 +27,7 @@ import 'package:goalbooze/service/api_service.dart';
       ));
     },
   ));
-  return (ApiService(baseUrl: 'http://test', dio: dio), captured);
+  return (RemoteApiService(baseUrl: 'http://test', dio: dio), captured);
 }
 
 SportEvent _event() => SportEvent(

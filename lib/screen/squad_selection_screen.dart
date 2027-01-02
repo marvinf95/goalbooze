@@ -5,12 +5,14 @@ import 'package:goalbooze/model/athlete.dart';
 import 'package:goalbooze/model/event.dart';
 import 'package:goalbooze/model/lineup.dart';
 import 'package:goalbooze/model/team.dart';
+import 'package:goalbooze/provider/connection_provider.dart';
 import 'package:goalbooze/provider/game_provider.dart';
 import 'package:goalbooze/provider/squads_provider.dart';
 import 'package:goalbooze/theme.dart';
 import 'package:goalbooze/util/format.dart';
 import 'package:goalbooze/widget/bottom_action.dart';
 import 'package:goalbooze/widget/name_input.dart';
+import 'package:goalbooze/widget/remembered_names.dart';
 
 const _lineupSize = 11;
 
@@ -29,8 +31,12 @@ class _SquadSelectionScreenState extends ConsumerState<SquadSelectionScreen> {
   /// Events whose official lineup the user chose to edit.
   final Set<int> _edited = {};
 
+  /// Official lineups need a server to look them up.
+  bool _canHaveOfficial(SportEvent event) =>
+      !ref.read(isLocalProvider) && event.isLineupWindowOpen;
+
   Lineup? _official(SportEvent event) =>
-      event.isLineupWindowOpen && !_edited.contains(event.id)
+      _canHaveOfficial(event) && !_edited.contains(event.id)
           ? ref.read(eventLineupProvider(event.lineupArgs)).value
           : null;
 
@@ -61,7 +67,7 @@ class _SquadSelectionScreenState extends ConsumerState<SquadSelectionScreen> {
     }
     // Nothing picked: the backend can only draw a lineup from a known squad or,
     // shortly before kickoff, from the official one.
-    final canDraw = event.isLineupWindowOpen ||
+    final canDraw = _canHaveOfficial(event) ||
         (_hasSquad(event, event.homeTeamId) &&
             _hasSquad(event, event.awayTeamId));
     if (!canDraw) {
@@ -152,7 +158,8 @@ class _EventLineupCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    final windowOpen = event.isLineupWindowOpen;
+    final isLocal = ref.watch(isLocalProvider);
+    final windowOpen = !isLocal && event.isLineupWindowOpen;
     final lineupAsync = windowOpen
         ? ref.watch(eventLineupProvider(event.lineupArgs))
         : const AsyncValue<Lineup?>.data(null);
@@ -221,7 +228,14 @@ class _EventLineupCard extends ConsumerWidget {
                 accent: AppColors.away,
               ),
             ] else ...[
-              if (!windowOpen && !isEdited) ...[
+              if (isLocal) ...[
+                Text(
+                  'Trage für beide Mannschaften ein, wen ihr ziehen könnt. '
+                  'Die App merkt sich die Namen für das nächste Mal.',
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+              ] else if (!windowOpen && !isEdited) ...[
                 Text(
                   hasSquads
                       ? 'Die offizielle Aufstellung kommt etwa eine Stunde vor '
@@ -286,7 +300,7 @@ class _OfficialTeam extends StatelessWidget {
 
 /// Picks athletes of one team: from the squad when it is known, otherwise by
 /// typing names.
-class _TeamPicker extends StatelessWidget {
+class _TeamPicker extends ConsumerWidget {
   final String teamName;
   final AsyncValue<Team?> squad;
   final bool freeText;
@@ -303,8 +317,11 @@ class _TeamPicker extends StatelessWidget {
     required this.accent,
   });
 
+  Athlete _typed(String name) =>
+      Athlete(id: 0, name: name, number: 0, position: '', team: teamName);
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final athletes = squad.value?.squad ?? const <Athlete>[];
 
@@ -326,7 +343,7 @@ class _TeamPicker extends StatelessWidget {
         if (squad.isLoading && !freeText)
           const LinearProgressIndicator(minHeight: 2)
         else if (freeText || athletes.isEmpty) ...[
-          if (!freeText) ...[
+          if (!freeText && !ref.watch(isLocalProvider)) ...[
             Text(
               'Für diese Mannschaft gibt es keinen Kader. Trage Spieler von '
               'Hand ein.',
@@ -336,17 +353,13 @@ class _TeamPicker extends StatelessWidget {
           ],
           NameChipsEditor(
             names: [for (final a in selected) a.name],
-            onAdd: (name) => onChanged([
-              ...selected,
-              Athlete(
-                id: 0,
-                name: name,
-                number: 0,
-                position: '',
-                team: teamName,
-              ),
-            ]),
+            onAdd: (name) => onChanged([...selected, _typed(name)]),
             onRemove: (index) => onChanged([...selected]..removeAt(index)),
+          ),
+          RememberedNames(
+            team: teamName,
+            taken: selected.map((a) => a.name),
+            onAdd: (names) => onChanged([...selected, ...names.map(_typed)]),
           ),
         ] else
           _SquadChips(

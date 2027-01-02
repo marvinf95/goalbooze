@@ -18,6 +18,7 @@ class ServerConnection {
     this.password = '',
   });
 
+  /// Preset for the login form. In the browser it is also the live server.
   static const defaults = ServerConnection(
     baseUrl: String.fromEnvironment(
       'API_BASE_URL',
@@ -48,11 +49,13 @@ const _urlKey = 'server_url';
 const _userKey = 'server_user';
 const _passwordKey = 'server_password';
 
-Future<ServerConnection> loadServerConnection() async {
+/// The server the user logged in to, or null when playing without one.
+Future<ServerConnection?> loadServerConnection() async {
   final prefs = SharedPreferencesAsync();
+  final baseUrl = await prefs.getString(_urlKey);
+  if (baseUrl == null) return null;
   return ServerConnection(
-    baseUrl:
-        await prefs.getString(_urlKey) ?? ServerConnection.defaults.baseUrl,
+    baseUrl: baseUrl,
     username: await prefs.getString(_userKey) ?? '',
     password: await prefs.getString(_passwordKey) ?? '',
   );
@@ -60,11 +63,12 @@ Future<ServerConnection> loadServerConnection() async {
 
 /// Overridden in main() with the stored connection.
 final initialConnectionProvider =
-    Provider<ServerConnection>((ref) => ServerConnection.defaults);
+    Provider<ServerConnection?>((ref) => null);
 
-class ConnectionNotifier extends Notifier<ServerConnection> {
+/// The connected server, or null when the app runs on the device alone.
+class ConnectionNotifier extends Notifier<ServerConnection?> {
   @override
-  ServerConnection build() => ref.watch(initialConnectionProvider);
+  ServerConnection? build() => ref.watch(initialConnectionProvider);
 
   Future<void> save(ServerConnection connection) async {
     final prefs = SharedPreferencesAsync();
@@ -73,9 +77,20 @@ class ConnectionNotifier extends Notifier<ServerConnection> {
     await prefs.setString(_passwordKey, connection.password);
     state = connection;
   }
+
+  /// Forgets the server including the password and goes on without one.
+  Future<void> disconnect() async {
+    await SharedPreferencesAsync()
+        .clear(allowList: {_urlKey, _userKey, _passwordKey});
+    state = null;
+  }
 }
 
 final connectionProvider =
-    NotifierProvider<ConnectionNotifier, ServerConnection>(
+    NotifierProvider<ConnectionNotifier, ServerConnection?>(
   ConnectionNotifier.new,
 );
+
+/// Whether the app runs on the device alone, without a server.
+final isLocalProvider =
+    Provider<bool>((ref) => ref.watch(connectionProvider) == null);

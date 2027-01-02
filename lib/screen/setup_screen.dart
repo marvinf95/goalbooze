@@ -11,6 +11,7 @@ import 'package:goalbooze/widget/error_view.dart';
 import 'package:goalbooze/widget/match_tile.dart';
 import 'package:goalbooze/widget/name_avatar.dart';
 import 'package:goalbooze/widget/name_input.dart';
+import 'package:goalbooze/widget/remembered_names.dart';
 
 class SetupScreen extends ConsumerStatefulWidget {
   const SetupScreen({super.key});
@@ -327,6 +328,14 @@ class _TeamCard extends StatelessWidget {
               },
               onRemove: (index) {
                 athletes.removeAt(index);
+                onChanged();
+              },
+            ),
+            RememberedNames(
+              team: teamController.text,
+              taken: athletes,
+              onAdd: (names) {
+                athletes.addAll(names);
                 onChanged();
               },
             ),

@@ -73,8 +73,7 @@ flutter run -d chrome
 flutter run -d linux
 ```
 
-The frontend connects to `http://localhost:8080` by default.
-For other backends: `flutter run --dart-define=API_BASE_URL=https://your-domain.com`, or change the address in the app under the gear icon (not on web).
+In the browser the frontend connects to `http://localhost:8080`; for other backends use `flutter run --dart-define=API_BASE_URL=https://your-domain.com`. The mobile and desktop apps start without a server, see [Playing without a server](#playing-without-a-server).
 
 > On WSL2, `flutter run -d chrome` may render a blank page (the in-WSL browser has no WebGL). Use `flutter run -d web-server --web-port=5000` and open the URL in your Windows browser instead.
 
@@ -168,6 +167,21 @@ Add more leagues in `backend/config/config.go`.
 
 ---
 
+## Playing without a server
+
+The mobile and desktop apps run on the device alone until you connect a server under the gear icon.
+
+| | Without a server (default) | With a server |
+|---|---|---|
+| Draw and history | On the device | On the server, shared with everyone using it |
+| Fixtures | Directly from OpenLigaDB; the last loaded ones also work offline | Via the server |
+| Athletes | Typed in; remembered per team and suggested next time | Squads and AI lineups |
+| Manual matches | Fully offline | Via the server |
+
+The two histories stay separate. The local one is deleted together with the app. The web version always uses a server.
+
+---
+
 ## Android app
 
 Needs the Android SDK and a JDK 17 or newer (Android Studio ships one; if `java` is not on your `PATH`, set `JAVA_HOME` to its `jbr` folder).
@@ -176,7 +190,7 @@ Needs the Android SDK and a JDK 17 or newer (Android Studio ships one; if `java`
 flutter build apk --release --dart-define=API_BASE_URL=https://your-domain.com
 ```
 
-The APK ends up in `build/app/outputs/flutter-apk/app-release.apk`. `API_BASE_URL` is only the preset; the address and the login for HTTP Basic Auth are entered in the app under the gear icon. Release builds accept HTTPS only. No password is built into the APK.
+The APK ends up in `build/app/outputs/flutter-apk/app-release.apk`. `API_BASE_URL` is only the preset in the optional server form, where the address and the login for HTTP Basic Auth are entered. Release builds accept HTTPS only. No password is built into the APK.
 
 **Local backend in the emulator:** run a debug build and enter `http://10.0.2.2:8080` as the address.
 

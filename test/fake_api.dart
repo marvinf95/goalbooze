@@ -9,6 +9,7 @@ import 'package:goalbooze/model/league.dart';
 import 'package:goalbooze/model/lineup.dart';
 import 'package:goalbooze/model/player.dart';
 import 'package:goalbooze/model/team.dart';
+import 'package:goalbooze/provider/connection_provider.dart';
 import 'package:goalbooze/router/app_router.dart';
 import 'package:goalbooze/service/api_service.dart';
 import 'package:goalbooze/theme.dart';
@@ -110,9 +111,15 @@ class FakeApi implements ApiService {
   }
 }
 
+/// The app connected to a server that [api] stands in for.
 Widget testApp(FakeApi api, {GoRouter? router}) => ProviderScope(
       retry: (_, _) => null,
-      overrides: [apiServiceProvider.overrideWithValue(api)],
+      overrides: [
+        apiServiceProvider.overrideWithValue(api),
+        initialConnectionProvider.overrideWithValue(
+          const ServerConnection(baseUrl: 'https://test'),
+        ),
+      ],
       child: MaterialApp.router(
         theme: buildAppTheme(),
         routerConfig: router ?? AppRouter().router,

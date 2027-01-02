@@ -8,8 +8,12 @@ final leaguesProvider = FutureProvider<List<League>>((ref) async {
   return api.getLeagues();
 });
 
-final eventsByLeagueProvider =
-    FutureProvider.family<List<SportEvent>, int>((ref, leagueId) async {
+/// Keeps fixtures once loaded. A failure is dropped with the screen, so coming
+/// back tries again.
+final eventsByLeagueProvider = FutureProvider.autoDispose
+    .family<List<SportEvent>, int>((ref, leagueId) async {
   final api = ref.watch(apiServiceProvider);
-  return api.getEvents(leagueId, seasonForLeague(leagueId));
+  final events = await api.getEvents(leagueId, seasonForLeague(leagueId));
+  ref.keepAlive();
+  return events;
 });

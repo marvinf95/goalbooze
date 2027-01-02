@@ -8,6 +8,9 @@ import 'package:goalbooze/model/player.dart';
 import 'package:goalbooze/model/lineup.dart';
 import 'package:goalbooze/model/team.dart';
 import 'package:goalbooze/provider/connection_provider.dart';
+import 'package:goalbooze/service/local_api_service.dart';
+import 'package:goalbooze/service/local_store.dart';
+import 'package:goalbooze/service/openligadb_client.dart';
 
 /// Returns the football-data season to query for a league. A club season that
 /// starts in autumn is labelled by its starting year, so before July the season
@@ -17,11 +20,44 @@ int seasonForLeague(int leagueId) {
   return now.month < 7 ? now.year - 1 : now.year;
 }
 
-class ApiService {
+/// What the app needs to run a round. Backed by the GoalBooze server or, when
+/// none is connected, by the device itself.
+abstract interface class ApiService {
+  Future<List<League>> getLeagues();
+
+  Future<List<SportEvent>> getEvents(int leagueId, int season);
+
+  Future<List<Team>> getTeams(int leagueId, {int? season});
+
+  Future<Lineup> getEventLineup(
+    int eventId, {
+    required int homeTeamId,
+    required int awayTeamId,
+    required String homeTeam,
+    required String awayTeam,
+    String? date,
+  });
+
+  Future<Game> createGame({
+    required List<Player> players,
+    required List<SportEvent> events,
+    Map<int, List<Athlete>>? homeLineups,
+    Map<int, List<Athlete>>? awayLineups,
+    bool manual = false,
+  });
+
+  Future<List<Game>> getGames();
+
+  Future<Game> getGame(int id);
+
+  Future<void> deleteGame(int id);
+}
+
+class RemoteApiService implements ApiService {
   final Dio _dio;
 
   /// [dio] can be injected in tests; production uses a configured client.
-  ApiService({required String baseUrl, String? authorization, Dio? dio})
+  RemoteApiService({required String baseUrl, String? authorization, Dio? dio})
       : _dio = dio ??
             Dio(BaseOptions(
               baseUrl: baseUrl,
@@ -33,6 +69,7 @@ class ApiService {
               },
             ));
 
+  @override
   Future<List<League>> getLeagues() async {
     final response = await _dio.get('/api/v1/leagues');
     return (response.data as List)
@@ -40,6 +77,7 @@ class ApiService {
         .toList();
   }
 
+  @override
   Future<List<SportEvent>> getEvents(int leagueId, int season) async {
     final response =
         await _dio.get('/api/v1/leagues/$leagueId/events?season=$season');
@@ -48,6 +86,7 @@ class ApiService {
         .toList();
   }
 
+  @override
   Future<List<Team>> getTeams(int leagueId, {int? season}) async {
     final s = season ?? seasonForLeague(leagueId);
     final response =
@@ -57,6 +96,7 @@ class ApiService {
         .toList();
   }
 
+  @override
   Future<Lineup> getEventLineup(
     int eventId, {
     required int homeTeamId,
@@ -77,6 +117,7 @@ class ApiService {
     return Lineup.fromJson(response.data as Map<String, dynamic>);
   }
 
+  @override
   Future<Game> createGame({
     required List<Player> players,
     required List<SportEvent> events,
@@ -116,6 +157,7 @@ class ApiService {
     return Game.fromJson(response.data as Map<String, dynamic>);
   }
 
+  @override
   Future<List<Game>> getGames() async {
     final response = await _dio.get('/api/v1/games');
     return (response.data as List)
@@ -123,11 +165,13 @@ class ApiService {
         .toList();
   }
 
+  @override
   Future<Game> getGame(int id) async {
     final response = await _dio.get('/api/v1/games/$id');
     return Game.fromJson(response.data as Map<String, dynamic>);
   }
 
+  @override
   Future<void> deleteGame(int id) async {
     await _dio.delete('/api/v1/games/$id');
   }
@@ -135,7 +179,13 @@ class ApiService {
 
 final apiServiceProvider = Provider<ApiService>((ref) {
   final connection = ref.watch(connectionProvider);
-  return ApiService(
+  if (connection == null) {
+    return LocalApiService(
+      store: ref.watch(localStoreProvider),
+      fixtures: OpenLigaDbClient(),
+    );
+  }
+  return RemoteApiService(
     baseUrl: connection.baseUrl,
     authorization: connection.authorization,
   );

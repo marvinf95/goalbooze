@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:goalbooze/model/game.dart';
+import 'package:goalbooze/provider/connection_provider.dart';
 import 'package:goalbooze/provider/games_history_provider.dart';
 import 'package:goalbooze/util/error_message.dart';
 import 'package:goalbooze/util/format.dart';
@@ -25,12 +26,15 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
   }
 
   Future<void> _delete(Game game) async {
+    final isLocal = ref.read(isLocalProvider);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Spiel löschen?'),
-        content: const Text(
-          'Das Spiel verschwindet für alle, die diesen Server nutzen.',
+        content: Text(
+          isLocal
+              ? 'Das lässt sich nicht rückgängig machen.'
+              : 'Das Spiel verschwindet für alle, die diesen Server nutzen.',
         ),
         actions: [
           TextButton(
@@ -53,7 +57,9 @@ class _HistoryScreenState extends ConsumerState<HistoryScreen> {
     } catch (e) {
       if (!mounted) return;
       ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(describeError(e))));
+          .showSnackBar(
+        SnackBar(content: Text(describeError(e, local: isLocal))),
+      );
     }
   }
 

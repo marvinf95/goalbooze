@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -25,7 +26,8 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen> {
   @override
   void initState() {
     super.initState();
-    final current = ref.read(connectionProvider);
+    final current =
+        ref.read(connectionProvider) ?? ServerConnection.defaults;
     _url = TextEditingController(text: current.baseUrl);
     _user = TextEditingController(text: current.username);
     _password = TextEditingController(text: current.password);
@@ -54,7 +56,7 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen> {
     );
     try {
       // Only a connection that actually works gets saved.
-      await ApiService(
+      await RemoteApiService(
         baseUrl: connection.baseUrl,
         authorization: connection.authorization,
       ).getLeagues();
@@ -67,15 +69,25 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen> {
       });
       return;
     }
+    _leave('Verbunden');
+  }
+
+  Future<void> _disconnect() async {
+    await ref.read(connectionProvider.notifier).disconnect();
+    _leave('Du spielst jetzt ohne Server');
+  }
+
+  void _leave(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('Verbunden')));
+        .showSnackBar(SnackBar(content: Text(message)));
     context.canPop() ? context.pop() : context.go('/');
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final isLocal = ref.watch(isLocalProvider);
     return Scaffold(
       appBar: AppBar(title: const Text('Server')),
       body: Form(
@@ -84,8 +96,26 @@ class _ConnectionScreenState extends ConsumerState<ConnectionScreen> {
           padding: const EdgeInsets.all(16),
           children: [
             Text(
-              'Die Zugangsdaten bekommst du von der Person, die GoalBooze '
-              'für eure Runde betreibt.',
+              isLocal
+                  ? 'Du spielst ohne Server. Auslosungen und Verlauf bleiben '
+                      'auf diesem Gerät.'
+                  : 'Du bist mit einem Server verbunden. Den Verlauf teilst du '
+                      'mit allen, die ihn nutzen.',
+              style: theme.textTheme.titleMedium,
+            ),
+            if (!isLocal && !kIsWeb) ...[
+              const SizedBox(height: 12),
+              OutlinedButton(
+                onPressed: _busy ? null : _disconnect,
+                child: const Text('Ohne Server spielen'),
+              ),
+            ],
+            const SizedBox(height: 20),
+            Text(
+              'Ein GoalBooze-Server liefert zusätzlich Kader und offizielle '
+              'Aufstellungen. Die Zugangsdaten bekommst du von der Person, die '
+              'ihn betreibt. Der Verlauf auf diesem Gerät und der auf dem '
+              'Server bleiben getrennt.',
               style: theme.textTheme.bodyMedium,
             ),
             const SizedBox(height: 20),

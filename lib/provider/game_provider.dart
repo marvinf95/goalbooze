@@ -3,6 +3,7 @@ import 'package:goalbooze/model/athlete.dart';
 import 'package:goalbooze/model/event.dart';
 import 'package:goalbooze/model/game.dart';
 import 'package:goalbooze/model/player.dart';
+import 'package:goalbooze/provider/connection_provider.dart';
 import 'package:goalbooze/provider/games_history_provider.dart';
 import 'package:goalbooze/service/api_service.dart';
 import 'package:goalbooze/util/error_message.dart';
@@ -54,7 +55,12 @@ class GameNotifier extends Notifier<GameState> {
   ApiService get _api => ref.read(apiServiceProvider);
 
   @override
-  GameState build() => const GameState();
+  GameState build() {
+    // Match ids differ between servers, so a selection does not survive a
+    // switch.
+    ref.listen(connectionProvider, (_, _) => prepareNewGame());
+    return const GameState();
+  }
 
   static const maxPlayers = 10;
 
@@ -163,7 +169,10 @@ class GameNotifier extends Notifier<GameState> {
       ref.invalidate(gamesHistoryProvider);
       return game;
     } catch (e) {
-      state = state.copyWith(isLoading: false, error: describeError(e));
+      state = state.copyWith(
+        isLoading: false,
+        error: describeError(e, local: ref.read(isLocalProvider)),
+      );
       return null;
     }
   }
