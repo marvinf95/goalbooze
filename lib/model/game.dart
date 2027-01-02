@@ -25,6 +25,14 @@ class Assignment {
       position: json['position'] as String? ?? '',
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'player_name': playerName,
+        'athlete_name': athleteName,
+        'team_name': teamName,
+        'event_id': eventId,
+        'position': position,
+      };
 }
 
 class Game {
@@ -59,4 +67,12 @@ class Game {
           : [],
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'created_at': createdAt.toUtc().toIso8601String(),
+        'players': [for (final p in players) p.toJson()],
+        'events': [for (final e in events) e.toJson()],
+        'assignments': [for (final a in assignments) a.toJson()],
+      };
 }

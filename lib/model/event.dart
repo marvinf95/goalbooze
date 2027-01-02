@@ -32,6 +32,17 @@ class SportEvent {
     );
   }
 
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'league_id': leagueId,
+        'home_team': homeTeam,
+        'home_team_id': homeTeamId,
+        'away_team': awayTeam,
+        'away_team_id': awayTeamId,
+        'date': date.toUtc().toIso8601String(),
+        'status': status,
+      };
+
   String get displayName => '$homeTeam vs $awayTeam';
 
   /// Whether the kickoff is within the next hour (or already started). Official

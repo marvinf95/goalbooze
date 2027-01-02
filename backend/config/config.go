@@ -80,12 +80,12 @@ func Load() *Config {
 	if v := os.Getenv("CORS_ALLOWED_ORIGINS"); v != "" {
 		corsOrigins = strings.Split(v, ",")
 	}
-	model := getEnv("ANTHROPIC_MODEL", "claude-haiku-4-5-20251001")
+	model := getEnv("ANTHROPIC_MODEL", "claude-haiku-5-5")
 	return &Config{
 		AnthropicAPIKey:    getEnv("ANTHROPIC_API_KEY", ""),
 		FootballDataAPIKey: getEnv("FOOTBALL_DATA_API_KEY", ""),
 		GeminiAPIKey:       getEnv("GEMINI_API_KEY", ""),
-		GeminiModel:        getEnv("GEMINI_MODEL", "gemini-2.5-flash"),
+		GeminiModel:        getEnv("GEMINI_MODEL", "gemini-2.5-flash-lite"),
 		Port:               getEnv("PORT", "8080"),
 		CORSOrigins:        corsOrigins,
 		AnthropicModel:     model,

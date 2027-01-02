@@ -28,7 +28,7 @@ func (r *SquadRepository) GetTeams(leagueID, season int) ([]model.Team, error) {
 	}
 	defer rows.Close()
 
-	var teams []model.Team
+	teams := []model.Team{}
 	for rows.Next() {
 		var teamID int
 		var teamName, playersJSON string

@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:goalbooze/provider/connection_provider.dart';
 
-class LegalNoticeScreen extends StatelessWidget {
+class LegalNoticeScreen extends ConsumerWidget {
   const LegalNoticeScreen({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isLocal = ref.watch(isLocalProvider);
     final theme = Theme.of(context);
 
     return Scaffold(
@@ -42,10 +45,19 @@ class LegalNoticeScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 8),
-          const Text(
-            'Die Spieldaten werden über die API-Football-Schnittstelle '
-            '(api-football.com) bezogen. Es werden keine personenbezogenen '
-            'Daten gespeichert oder an Dritte weitergegeben.',
+          Text(
+            isLocal
+                ? 'Du spielst ohne Server. Die Spielpläne lädt die App direkt '
+                    'von OpenLigaDB. Die Namen eurer Runde, die Auslosungen '
+                    'und die eingetragenen Spieler bleiben auf diesem Gerät '
+                    'und werden mit der App gelöscht.'
+                : 'Spielpläne und Kader kommen von football-data.org und '
+            'OpenLigaDB. Aufstellungen sucht eine KI (Google Gemini oder '
+                    'Anthropic Claude) anhand von Mannschaften und Datum.\n\n'
+                    'Die Namen eurer Runde und die Auslosungen werden auf dem '
+                    'GoalBooze-Server gespeichert. Alle, die Zugang zu diesem Server '
+                    'haben, können sie sehen und löschen. An die KI-Dienste gehen '
+                    'keine Namen aus eurer Runde.',
           ),
           const SizedBox(height: 24),
           Text(

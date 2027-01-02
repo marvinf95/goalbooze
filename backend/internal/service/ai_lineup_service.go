@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"math/big"
+	"time"
 
 	"github.com/marvinf95/goalbooze/internal/model"
 	"github.com/marvinf95/goalbooze/internal/repository"
@@ -17,6 +18,11 @@ type AILineupService struct {
 	providers   []LineupProvider
 	lineupCache *repository.LineupCacheRepository
 	squadRepo   *repository.SquadRepository
+
+	// Window limits provider lookups to events kicking off within this duration.
+	// Earlier no official lineup exists, and a guessed one would be paid for and
+	// cached permanently. Zero means no limit.
+	Window time.Duration
 }
 
 // NewAILineupService wires the service with an ordered provider chain. Providers
@@ -43,7 +49,11 @@ func (s *AILineupService) GetLineup(event model.Event, homeTeamID, awayTeamID in
 	}
 
 	// 2. Try each lineup provider in order
-	for _, p := range s.providers {
+	providers := s.providers
+	if s.Window > 0 && !event.Date.IsZero() && time.Until(event.Date) > s.Window {
+		providers = nil
+	}
+	for _, p := range providers {
 		ph, pa, perr := p.FetchLineup(event)
 		if perr == nil && len(ph) >= PlayersPerTeam && len(pa) >= PlayersPerTeam {
 			log.Printf("lineup from %s for event %d", p.Name(), event.ID)

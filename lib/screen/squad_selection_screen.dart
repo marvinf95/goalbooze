@@ -3,10 +3,18 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:goalbooze/model/athlete.dart';
 import 'package:goalbooze/model/event.dart';
+import 'package:goalbooze/model/lineup.dart';
 import 'package:goalbooze/model/team.dart';
+import 'package:goalbooze/provider/connection_provider.dart';
 import 'package:goalbooze/provider/game_provider.dart';
 import 'package:goalbooze/provider/squads_provider.dart';
-import 'package:goalbooze/widget/athlete_card.dart';
+import 'package:goalbooze/theme.dart';
+import 'package:goalbooze/util/format.dart';
+import 'package:goalbooze/widget/bottom_action.dart';
+import 'package:goalbooze/widget/name_input.dart';
+import 'package:goalbooze/widget/remembered_names.dart';
+
+const _lineupSize = 11;
 
 class SquadSelectionScreen extends ConsumerStatefulWidget {
   const SquadSelectionScreen({super.key});
@@ -17,158 +25,151 @@ class SquadSelectionScreen extends ConsumerStatefulWidget {
 }
 
 class _SquadSelectionScreenState extends ConsumerState<SquadSelectionScreen> {
-  final Map<int, List<Athlete>> _homeSelections = {};
-  final Map<int, List<Athlete>> _awaySelections = {};
-  // eventId → true means user chose to override the live lineup manually
-  final Map<int, bool> _overrideToManual = {};
-  bool _isCreating = false;
+  /// What the user picked per event. Absent means untouched.
+  final Map<int, Lineup> _picks = {};
+
+  /// Events whose official lineup the user chose to edit.
+  final Set<int> _edited = {};
+
+  /// Official lineups need a server to look them up.
+  bool _canHaveOfficial(SportEvent event) =>
+      !ref.read(isLocalProvider) && event.isLineupWindowOpen;
+
+  Lineup? _official(SportEvent event) =>
+      _canHaveOfficial(event) && !_edited.contains(event.id)
+          ? ref.read(eventLineupProvider(event.lineupArgs)).value
+          : null;
+
+  bool _hasSquad(SportEvent event, int teamId) =>
+      ref
+          .read(squadByTeamProvider(
+            (leagueId: event.leagueId, teamId: teamId),
+          ))
+          .value
+          ?.squad
+          .isNotEmpty ??
+      false;
+
+  /// Hands the lineup of [event] to the game, or returns what is missing.
+  String? _applyLineup(SportEvent event) {
+    final notifier = ref.read(gameProvider.notifier);
+    final lineup = _official(event) ?? _picks[event.id];
+    final home = lineup?.home ?? const [];
+    final away = lineup?.away ?? const [];
+
+    if (home.isNotEmpty && away.isNotEmpty) {
+      notifier.setLineup(event.id, home, away);
+      return null;
+    }
+    if (home.isNotEmpty || away.isNotEmpty) {
+      final team = home.isEmpty ? event.homeTeam : event.awayTeam;
+      return 'Wähle auch für $team Spieler aus';
+    }
+    // Nothing picked: the backend can only draw a lineup from a known squad or,
+    // shortly before kickoff, from the official one.
+    final canDraw = _canHaveOfficial(event) ||
+        (_hasSquad(event, event.homeTeamId) &&
+            _hasSquad(event, event.awayTeamId));
+    if (!canDraw) {
+      return 'Trage Spieler für ${event.homeTeam} und ${event.awayTeam} ein';
+    }
+    notifier.clearLineup(event.id);
+    return null;
+  }
+
+  void _showMessage(String text) => ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(text)));
+
+  Future<void> _startGame() async {
+    for (final event in ref.read(gameProvider).selectedEvents) {
+      final problem = _applyLineup(event);
+      if (problem != null) return _showMessage(problem);
+    }
+    final game = await ref.read(gameProvider.notifier).createGame();
+    if (!mounted) return;
+    if (game != null) {
+      context.go('/game/${game.id}');
+    } else {
+      _showMessage(ref.read(gameProvider).error!);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    final gameState = ref.watch(gameProvider);
-    final events = gameState.selectedEvents;
-
-    // Auto-populate selections when a live lineup arrives. Only request the AI
-    // lineup once kickoff is within the next hour — earlier than that no
-    // official lineup exists yet.
-    for (final event in events) {
-      if (!event.isLineupWindowOpen) continue;
-      ref.listen(eventLineupProvider(event.lineupArgs), (_, next) {
-        next.whenData((data) {
-          if (data == null || data['is_squad_pick'] == true) return;
-          if (!_homeSelections.containsKey(event.id)) {
-            setState(() {
-              _homeSelections[event.id] =
-                  List<Athlete>.from(data['home'] as List);
-              _awaySelections[event.id] =
-                  List<Athlete>.from(data['away'] as List);
-            });
-          }
-        });
-      });
-    }
+    final state = ref.watch(gameProvider);
+    final events = state.selectedEvents;
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Aufstellung wählen'),
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back),
-          onPressed: () => context.pop(),
-        ),
-      ),
+      appBar: AppBar(title: const Text('Aufstellung')),
       body: events.isEmpty
           ? const Center(child: Text('Keine Spiele ausgewählt'))
-          : ListView.builder(
+          : ListView(
               padding: const EdgeInsets.all(16),
-              itemCount: events.length + 1,
-              itemBuilder: (context, index) {
-                if (index == events.length) {
-                  return _StartButton(
-                    isLoading: _isCreating,
-                    onPressed: _startGame,
-                  );
-                }
-                final event = events[index];
-                return _EventLineupCard(
-                  event: event,
-                  homeSelections: _homeSelections[event.id] ?? [],
-                  awaySelections: _awaySelections[event.id] ?? [],
-                  overrideToManual: _overrideToManual[event.id] ?? false,
-                  onHomeChanged: (athletes) => setState(() {
-                    _homeSelections[event.id] = athletes;
-                  }),
-                  onAwayChanged: (athletes) => setState(() {
-                    _awaySelections[event.id] = athletes;
-                  }),
-                  onManualOverride: () => setState(() {
-                    _overrideToManual[event.id] = true;
-                  }),
-                );
-              },
+              children: [
+                for (final event in events)
+                  _EventLineupCard(
+                    key: ValueKey(event.id),
+                    event: event,
+                    pick: _picks[event.id] ?? const Lineup(home: [], away: []),
+                    isEdited: _edited.contains(event.id),
+                    onChanged: (pick) =>
+                        setState(() => _picks[event.id] = pick),
+                    onEdit: (official) => setState(() {
+                      _edited.add(event.id);
+                      _picks[event.id] = official;
+                    }),
+                  ),
+              ],
             ),
-    );
-  }
-
-  Future<void> _startGame() async {
-    if (_isCreating) return;
-    setState(() => _isCreating = true);
-
-    final gameState = ref.read(gameProvider);
-    final notifier = ref.read(gameProvider.notifier);
-
-    for (final event in gameState.selectedEvents) {
-      final home = _homeSelections[event.id];
-      final away = _awaySelections[event.id];
-      if (home != null && away != null) {
-        notifier.setLineup(event.id, home, away);
-      }
-    }
-
-    await notifier.createGame();
-
-    final state = ref.read(gameProvider);
-    setState(() => _isCreating = false);
-
-    if (!mounted) return;
-
-    if (state.error != null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(state.error!),
-          backgroundColor: Theme.of(context).colorScheme.error,
+      bottomNavigationBar: Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
+        child: BottomAction(
+          label: state.isLoading ? 'Lose aus …' : 'Spieler auslosen',
+          icon: Icons.casino_outlined,
+          isLoading: state.isLoading,
+          onPressed: events.isEmpty ? null : _startGame,
         ),
-      );
-      return;
-    }
-
-    if (state.currentGame != null) {
-      context.go('/game/${state.currentGame!.id}');
-    }
+      ),
+    );
   }
 }
 
 class _EventLineupCard extends ConsumerWidget {
   final SportEvent event;
-  final List<Athlete> homeSelections;
-  final List<Athlete> awaySelections;
-  final bool overrideToManual;
-  final void Function(List<Athlete>) onHomeChanged;
-  final void Function(List<Athlete>) onAwayChanged;
-  final VoidCallback onManualOverride;
+  final Lineup pick;
+  final bool isEdited;
+  final ValueChanged<Lineup> onChanged;
+  final ValueChanged<Lineup> onEdit;
 
   const _EventLineupCard({
+    super.key,
     required this.event,
-    required this.homeSelections,
-    required this.awaySelections,
-    required this.overrideToManual,
-    required this.onHomeChanged,
-    required this.onAwayChanged,
-    required this.onManualOverride,
+    required this.pick,
+    required this.isEdited,
+    required this.onChanged,
+    required this.onEdit,
   });
+
+  AsyncValue<Team?> _squad(WidgetRef ref, int teamId) => ref.watch(
+        squadByTeamProvider((leagueId: event.leagueId, teamId: teamId)),
+      );
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-
-    final windowOpen = event.isLineupWindowOpen;
-    // Only query the AI lineup once kickoff is within the next hour.
+    final isLocal = ref.watch(isLocalProvider);
+    final windowOpen = !isLocal && event.isLineupWindowOpen;
     final lineupAsync = windowOpen
         ? ref.watch(eventLineupProvider(event.lineupArgs))
-        : const AsyncValue<Map<String, dynamic>?>.data(null);
-    final liveData = lineupAsync.value;
-    final isLive = windowOpen &&
-        !overrideToManual &&
-        liveData != null &&
-        liveData['is_squad_pick'] == false;
-
-    final homeTeamsAsync = event.homeTeamId > 0 && event.leagueId > 0
-        ? ref.watch(squadByTeamProvider(
-            (leagueId: event.leagueId, teamId: event.homeTeamId)))
-        : const AsyncValue<Team?>.data(null);
-    final awayTeamsAsync = event.awayTeamId > 0 && event.leagueId > 0
-        ? ref.watch(squadByTeamProvider(
-            (leagueId: event.leagueId, teamId: event.awayTeamId)))
-        : const AsyncValue<Team?>.data(null);
+        : const AsyncValue<Lineup?>.data(null);
+    final official = isEdited ? null : lineupAsync.value;
+    // Loaded even when an official lineup is shown: this warms the backend's
+    // squad cache, which game creation falls back to.
+    final homeSquad = _squad(ref, event.homeTeamId);
+    final awaySquad = _squad(ref, event.awayTeamId);
+    final hasSquads = [homeSquad, awaySquad]
+        .every((squad) => squad.value?.squad.isNotEmpty ?? false);
 
     return Card(
       margin: const EdgeInsets.only(bottom: 16),
@@ -177,387 +178,206 @@ class _EventLineupCard extends ConsumerWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            // Match header
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    event.homeTeam,
-                    style: theme.textTheme.bodyMedium
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                    textAlign: TextAlign.center,
-                  ),
-                ),
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.primary.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
-                  child: Text('VS',
-                      style: TextStyle(
-                          color: theme.colorScheme.primary,
-                          fontWeight: FontWeight.bold,
-                          fontSize: 11)),
-                ),
-                Expanded(
-                  child: Text(
-                    event.awayTeam,
-                    style: theme.textTheme.bodyMedium
-                        ?.copyWith(fontWeight: FontWeight.w600),
-                    textAlign: TextAlign.center,
-                  ),
-                ),
-              ],
+            Text(
+              '${event.homeTeam} – ${event.awayTeam}',
+              style: theme.textTheme.titleMedium
+                  ?.copyWith(fontWeight: FontWeight.w600),
             ),
-            // Loading indicator while fetching live lineup
+            const SizedBox(height: 4),
+            Text(formatKickoff(event.date), style: theme.textTheme.bodySmall),
+            const SizedBox(height: 12),
             if (lineupAsync.isLoading) ...[
-              const SizedBox(height: 10),
-              LinearProgressIndicator(
-                minHeight: 2,
-                color: theme.colorScheme.primary,
-                backgroundColor: theme.colorScheme.primary.withValues(alpha: 0.15),
-              ),
-              const SizedBox(height: 6),
+              const LinearProgressIndicator(minHeight: 2),
+              const SizedBox(height: 8),
               Text(
-                'Offizielle Aufstellung wird geladen...',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.onSurfaceVariant,
-                  fontStyle: FontStyle.italic,
-                ),
-                textAlign: TextAlign.center,
-              ),
-            ],
-            const SizedBox(height: 16),
-            // Show live lineup or squad sections
-            if (isLive)
-              _LiveLineupSection(
-                homeAthletes: List<Athlete>.from(liveData['home'] as List),
-                awayAthletes: List<Athlete>.from(liveData['away'] as List),
-                homeTeam: event.homeTeam,
-                awayTeam: event.awayTeam,
-                onManualOverride: onManualOverride,
-              )
-            else ...[
-              if (!windowOpen) ...[
-                _LineupNotYetAvailableNotice(date: event.date),
-                const SizedBox(height: 12),
-              ],
-              _SquadSection(
-                teamName: event.homeTeam,
-                teamId: event.homeTeamId,
-                squadAsync: homeTeamsAsync,
-                selected: homeSelections,
-                onChanged: onHomeChanged,
-                accentColor: const Color(0xFF4FC3F7),
+                'Suche die offizielle Aufstellung. Das kann eine Minute dauern.',
+                style: theme.textTheme.bodySmall,
               ),
               const SizedBox(height: 12),
-              _SquadSection(
-                teamName: event.awayTeam,
-                teamId: event.awayTeamId,
-                squadAsync: awayTeamsAsync,
-                selected: awaySelections,
-                onChanged: onAwayChanged,
-                accentColor: const Color(0xFFFF6B35),
-              ),
             ],
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _LineupNotYetAvailableNotice extends StatelessWidget {
-  final DateTime date;
-
-  const _LineupNotYetAvailableNotice({required this.date});
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final local = date.toLocal();
-    final time =
-        '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
-
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: theme.colorScheme.outline),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(Icons.schedule, size: 18, color: theme.colorScheme.primary),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              'Aufstellung noch nicht verfügbar — Anstoß um $time Uhr ist in '
-              'mehr als einer Stunde. Die offizielle Aufstellung wird in der '
-              'Regel erst etwa eine Stunde vor Spielbeginn veröffentlicht. '
-              'Du kannst den Kader bis dahin manuell wählen.',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _LiveLineupSection extends StatelessWidget {
-  final List<Athlete> homeAthletes;
-  final List<Athlete> awayAthletes;
-  final String homeTeam;
-  final String awayTeam;
-  final VoidCallback onManualOverride;
-
-  const _LiveLineupSection({
-    required this.homeAthletes,
-    required this.awayAthletes,
-    required this.homeTeam,
-    required this.awayTeam,
-    required this.onManualOverride,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        // Badge
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-          decoration: BoxDecoration(
-            color: const Color(0xFF00D4AA).withValues(alpha: 0.15),
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(color: const Color(0xFF00D4AA).withValues(alpha: 0.4)),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(Icons.verified, size: 14, color: Color(0xFF00D4AA)),
-              const SizedBox(width: 6),
-              Text(
-                'Offizielle Aufstellung',
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: const Color(0xFF00D4AA),
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-        // Home team
-        _LineupTeamList(
-          teamName: homeTeam,
-          athletes: homeAthletes,
-          accentColor: const Color(0xFF4FC3F7),
-        ),
-        const SizedBox(height: 12),
-        // Away team
-        _LineupTeamList(
-          teamName: awayTeam,
-          athletes: awayAthletes,
-          accentColor: const Color(0xFFFF6B35),
-        ),
-        const SizedBox(height: 12),
-        // Manual override button
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
-            onPressed: onManualOverride,
-            icon: const Icon(Icons.edit, size: 16),
-            label: const Text('Manuell anpassen'),
-            style: OutlinedButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 10),
-              foregroundColor: theme.colorScheme.onSurfaceVariant,
-              side: BorderSide(color: theme.colorScheme.outline),
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _LineupTeamList extends StatelessWidget {
-  final String teamName;
-  final List<Athlete> athletes;
-  final Color accentColor;
-
-  const _LineupTeamList({
-    required this.teamName,
-    required this.athletes,
-    required this.accentColor,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
-          children: [
-            Container(
-              width: 10,
-              height: 10,
-              decoration: BoxDecoration(color: accentColor, shape: BoxShape.circle),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              teamName,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: accentColor,
-                fontWeight: FontWeight.w600,
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 6),
-        ...athletes.map((a) => Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Row(
+            if (official != null) ...[
+              Row(
                 children: [
-                  SizedBox(
-                    width: 32,
+                  Icon(
+                    Icons.verified,
+                    size: 16,
+                    color: theme.colorScheme.primary,
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
                     child: Text(
-                      a.position,
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                        fontSize: 10,
-                      ),
+                      'Offizielle Aufstellung',
+                      style: TextStyle(color: theme.colorScheme.primary),
                     ),
                   ),
-                  Text(
-                    a.name,
-                    style: theme.textTheme.bodySmall
-                        ?.copyWith(fontWeight: FontWeight.w500),
+                  TextButton(
+                    onPressed: () => onEdit(official),
+                    child: const Text('Anpassen'),
                   ),
-                  if (a.number > 0) ...[
-                    const Spacer(),
-                    Text(
-                      '#${a.number}',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
                 ],
               ),
-            )),
+              _OfficialTeam(
+                name: event.homeTeam,
+                athletes: official.home,
+                accent: AppColors.home,
+              ),
+              const SizedBox(height: 12),
+              _OfficialTeam(
+                name: event.awayTeam,
+                athletes: official.away,
+                accent: AppColors.away,
+              ),
+            ] else ...[
+              if (isLocal) ...[
+                Text(
+                  'Trage für beide Mannschaften ein, wen ihr ziehen könnt. '
+                  'Die App merkt sich die Namen für das nächste Mal.',
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+              ] else if (!windowOpen && !isEdited) ...[
+                Text(
+                  hasSquads
+                      ? 'Die offizielle Aufstellung kommt etwa eine Stunde vor '
+                          'Anstoß. Ohne Auswahl ziehen wir elf Spieler aus dem '
+                          'Kader.'
+                      : 'Die offizielle Aufstellung kommt etwa eine Stunde vor '
+                          'Anstoß.',
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+              ],
+              _TeamPicker(
+                teamName: event.homeTeam,
+                squad: homeSquad,
+                freeText: isEdited,
+                selected: pick.home,
+                onChanged: (home) =>
+                    onChanged(Lineup(home: home, away: pick.away)),
+                accent: AppColors.home,
+              ),
+              const Divider(height: 32),
+              _TeamPicker(
+                teamName: event.awayTeam,
+                squad: awaySquad,
+                freeText: isEdited,
+                selected: pick.away,
+                onChanged: (away) =>
+                    onChanged(Lineup(home: pick.home, away: away)),
+                accent: AppColors.away,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _OfficialTeam extends StatelessWidget {
+  final String name;
+  final List<Athlete> athletes;
+  final Color accent;
+
+  const _OfficialTeam({
+    required this.name,
+    required this.athletes,
+    required this.accent,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(name, style: TextStyle(color: accent, fontWeight: FontWeight.w600)),
+        const SizedBox(height: 4),
+        Text(athletes.map((a) => a.name).join(' · ')),
       ],
     );
   }
 }
 
-class _SquadSection extends StatelessWidget {
+/// Picks athletes of one team: from the squad when it is known, otherwise by
+/// typing names.
+class _TeamPicker extends ConsumerWidget {
   final String teamName;
-  final int teamId;
-  final AsyncValue<Team?> squadAsync;
+  final AsyncValue<Team?> squad;
+  final bool freeText;
   final List<Athlete> selected;
-  final void Function(List<Athlete>) onChanged;
-  final Color accentColor;
+  final ValueChanged<List<Athlete>> onChanged;
+  final Color accent;
 
-  const _SquadSection({
+  const _TeamPicker({
     required this.teamName,
-    required this.teamId,
-    required this.squadAsync,
+    required this.squad,
+    required this.freeText,
     required this.selected,
     required this.onChanged,
-    required this.accentColor,
+    required this.accent,
   });
 
+  Athlete _typed(String name) =>
+      Athlete(id: 0, name: name, number: 0, position: '', team: teamName);
+
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
+    final athletes = squad.value?.squad ?? const <Athlete>[];
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
-            Container(
-              width: 10,
-              height: 10,
-              decoration:
-                  BoxDecoration(color: accentColor, shape: BoxShape.circle),
-            ),
-            const SizedBox(width: 6),
-            Text(
-              teamName,
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: accentColor,
-                fontWeight: FontWeight.w600,
+            Expanded(
+              child: Text(
+                teamName,
+                style: TextStyle(color: accent, fontWeight: FontWeight.w600),
               ),
             ),
-            const Spacer(),
-            Text(
-              '${selected.length}/11',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: selected.length == 11
-                    ? theme.colorScheme.primary
-                    : theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
+            Text('${selected.length} gewählt', style: theme.textTheme.bodySmall),
           ],
         ),
         const SizedBox(height: 8),
-        squadAsync.when(
-          loading: () => const Center(
-            child: Padding(
-              padding: EdgeInsets.all(8),
-              child: CircularProgressIndicator(strokeWidth: 2),
+        if (squad.isLoading && !freeText)
+          const LinearProgressIndicator(minHeight: 2)
+        else if (freeText || athletes.isEmpty) ...[
+          if (!freeText && !ref.watch(isLocalProvider)) ...[
+            Text(
+              'Für diese Mannschaft gibt es keinen Kader. Trage Spieler von '
+              'Hand ein.',
+              style: theme.textTheme.bodySmall,
             ),
+            const SizedBox(height: 8),
+          ],
+          NameChipsEditor(
+            names: [for (final a in selected) a.name],
+            onAdd: (name) => onChanged([...selected, _typed(name)]),
+            onRemove: (index) => onChanged([...selected]..removeAt(index)),
           ),
-          error: (_, _) => _RandomSelectionFallback(
-            teamName: teamName,
+          RememberedNames(
+            team: teamName,
+            taken: selected.map((a) => a.name),
+            onAdd: (names) => onChanged([...selected, ...names.map(_typed)]),
+          ),
+        ] else
+          _SquadChips(
+            squad: athletes,
             selected: selected,
             onChanged: onChanged,
           ),
-          data: (team) {
-            if (team == null || teamId == 0) {
-              return _RandomSelectionFallback(
-                teamName: teamName,
-                selected: selected,
-                onChanged: onChanged,
-              );
-            }
-            final squad = team.squad;
-            if (squad.isEmpty) {
-              return _RandomSelectionFallback(
-                teamName: teamName,
-                selected: selected,
-                onChanged: onChanged,
-              );
-            }
-            return _SquadGrid(
-              squad: squad,
-              selected: selected,
-              onChanged: onChanged,
-            );
-          },
-        ),
       ],
     );
   }
 }
 
-class _SquadGrid extends StatelessWidget {
+class _SquadChips extends StatelessWidget {
   final List<Athlete> squad;
   final List<Athlete> selected;
-  final void Function(List<Athlete>) onChanged;
+  final ValueChanged<List<Athlete>> onChanged;
 
-  const _SquadGrid({
+  const _SquadChips({
     required this.squad,
     required this.selected,
     required this.onChanged,
@@ -566,148 +386,55 @@ class _SquadGrid extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final selectedIds = selected.map((a) => a.id).toSet();
+    final selectedIds = {for (final a in selected) a.id};
+    final isFull = selected.length >= _lineupSize;
 
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Row(
+        Wrap(
           children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: () => _randomEleven(),
-                icon: const Icon(Icons.shuffle, size: 16),
-                label: const Text('Zufällig'),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                ),
+            TextButton.icon(
+              onPressed: () => onChanged(
+                ([...squad]..shuffle()).take(_lineupSize).toList(),
               ),
+              icon: const Icon(Icons.shuffle, size: 18),
+              label: const Text('Zufällige Elf'),
             ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: selected.isEmpty ? null : () => onChanged([]),
-                icon: const Icon(Icons.clear_all, size: 16),
-                label: const Text('Leeren'),
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 8),
-                ),
+            if (selected.isNotEmpty)
+              TextButton(
+                onPressed: () => onChanged(const []),
+                child: const Text('Leeren'),
               ),
-            ),
           ],
         ),
-        const SizedBox(height: 8),
-        ...squad.map((athlete) {
-          final isSelected = selectedIds.contains(athlete.id);
-          return Padding(
-            padding: const EdgeInsets.only(bottom: 6),
-            child: AthleteCard(
-              athlete: athlete,
-              isSelected: isSelected,
-              compact: true,
-              onTap: () {
-                final newSelected = List<Athlete>.from(selected);
-                if (isSelected) {
-                  newSelected.removeWhere((a) => a.id == athlete.id);
-                } else {
-                  if (newSelected.length >= 11) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: const Text('Maximal 11 Spieler auswählen'),
-                        backgroundColor: theme.colorScheme.error,
-                        duration: const Duration(seconds: 1),
-                      ),
-                    );
-                    return;
-                  }
-                  newSelected.add(athlete);
-                }
-                onChanged(newSelected);
-              },
+        for (final group in PositionGroup.values)
+          if (squad.any((a) => PositionGroup.of(a.position) == group)) ...[
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(group.label, style: theme.textTheme.bodySmall),
             ),
-          );
-        }),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final athlete in squad)
+                  if (PositionGroup.of(athlete.position) == group)
+                    FilterChip(
+                      label: Text(athlete.name),
+                      selected: selectedIds.contains(athlete.id),
+                      onSelected:
+                          isFull && !selectedIds.contains(athlete.id)
+                              ? null
+                              : (on) => onChanged([
+                                    for (final a in selected)
+                                      if (a.id != athlete.id) a,
+                                    if (on) athlete,
+                                  ]),
+                    ),
+              ],
+            ),
+          ],
       ],
-    );
-  }
-
-  void _randomEleven() {
-    final shuffled = List<Athlete>.from(squad)..shuffle();
-    onChanged(shuffled.take(11).toList());
-  }
-}
-
-class _RandomSelectionFallback extends StatelessWidget {
-  final String teamName;
-  final List<Athlete> selected;
-  final void Function(List<Athlete>) onChanged;
-
-  const _RandomSelectionFallback({
-    required this.teamName,
-    required this.selected,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: theme.colorScheme.surface,
-        borderRadius: BorderRadius.circular(10),
-        border: Border.all(color: theme.colorScheme.outline),
-      ),
-      child: Column(
-        children: [
-          Text(
-            'Kein Kader verfügbar — Backend lädt Spielerdaten beim Erstellen',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
-            ),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 8),
-          Text(
-            selected.isEmpty
-                ? '11 Spieler werden automatisch zugewiesen'
-                : '${selected.length} Spieler ausgewählt',
-            style: theme.textTheme.bodySmall?.copyWith(
-              color: theme.colorScheme.primary,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _StartButton extends StatelessWidget {
-  final bool isLoading;
-  final VoidCallback onPressed;
-
-  const _StartButton({required this.isLoading, required this.onPressed});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 24),
-      child: FilledButton.icon(
-        onPressed: isLoading ? null : onPressed,
-        icon: isLoading
-            ? const SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  color: Colors.white,
-                ),
-              )
-            : const Icon(Icons.rocket_launch),
-        label: Text(isLoading ? 'Spiel wird erstellt...' : 'Spiel starten!'),
-        style: FilledButton.styleFrom(
-          minimumSize: const Size.fromHeight(54),
-        ),
-      ),
     );
   }
 }
